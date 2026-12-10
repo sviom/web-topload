@@ -1,23 +1,22 @@
-export type Side = 'left' | 'right';
-
 export interface GateOp {
-  kind: 'add' | 'sub' | 'mul' | 'div';
+  kind: 'add' | 'sub' | 'mul';
   value: number;
 }
 
-export type Row =
-  | { type: 'gates'; y: number; left: GateOp; right: GateOp }
-  | { type: 'enemy'; y: number; side: Side; count: number }
-  | { type: 'tower'; y: number; side: Side; dps: number; range: number }
-  | { type: 'sprint'; y: number; sprintSide: Side; other: GateOp };
+export type WeaponId = 'bow' | 'crossbow' | 'volley' | 'fire';
+
+/** Something scheduled to come down the field toward the defence line. */
+export type Spawn =
+  | { type: 'gate'; at: number; x: number; op: GateOp }
+  | { type: 'weapon'; at: number; x: number; weapon: WeaponId }
+  | { type: 'enemy'; at: number; x: number; hp: number }
+  | { type: 'boss'; at: number; x: number; hp: number; final: boolean };
 
 export interface Stage {
   id: number;
   name: string;
   region: string;
-  length: number;
-  rows: Row[];
-  defenders: number;
+  spawns: Spawn[];
   baseGold: number;
   incomePerHour: number;
 }

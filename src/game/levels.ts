@@ -1,13 +1,14 @@
-import { applyGate } from './gates';
+import { LANE_X, TRAVEL_TIME, createBattle, squadDps, step } from './battle';
+import { chooseX } from './bot';
+import { WEAPONS, applyGate } from './gates';
 import { createRng, randInt } from './rng';
-import type { GateOp, Row, Side, Stage } from './types';
+import type { GateOp, Spawn, Stage, WeaponId } from './types';
 
 /**
  * Stages are generated from a fixed seed, so every player gets the same layout.
- * To tune difficulty, change the numbers in STAGE_META or the knobs below.
+ * To tune difficulty, change the knobs below and run `npm test`: a bot must still clear every stage.
  */
-export const ROW_SPACING = 420;
-export const FIRST_ROW_Y = 500;
+export const ROW_INTERVAL = 2.6; // seconds between rows
 export const CHALLENGE_START_TROOPS = 10;
 
 const STAGE_META: { name: string; region: string }[] = [
@@ -25,82 +26,150 @@ const STAGE_META: { name: string; region: string }[] = [
   { name: '회색 군단 본성', region: '회색 요새' },
 ];
 
+/** Share of the squad's firepower that each enemy row soaks up. Higher is harder. */
+export function pressure(stageIndex: number): number {
+  return 0.3 + (0.25 * stageIndex) / 11;
+}
+
+/** Seconds of full fire the bosses take to bring down. */
+const midBossSeconds = (s: number) => 2 + 0.15 * s;
+const finalBossSeconds = (s: number) => 4 + 0.35 * s;
 
 function goodOp(rng: () => number, s: number): GateOp {
-  const r = rng();
-  if (s >= 5 && r < 0.08) return { kind: 'mul', value: 3 };
-  if (s >= 1 && r < 0.3) return { kind: 'mul', value: 2 };
-  return { kind: 'add', value: randInt(rng, 5, 12 + s * 3) };
+  if (s >= 1 && rng() < 0.22) return { kind: 'mul', value: 2 };
+  return { kind: 'add', value: randInt(rng, 2, 5 + s) };
 }
 
 function badOp(rng: () => number, s: number): GateOp {
-  if (s >= 3 && rng() < 0.25) return { kind: 'div', value: 2 };
-  return { kind: 'sub', value: randInt(rng, 3, 8 + s * 2) };
+  return { kind: 'sub', value: randInt(rng, 2, 4 + s) };
 }
 
-function sameOp(a: GateOp, b: GateOp): boolean {
-  return a.kind === b.kind && a.value === b.value;
-}
-
-/** Best troop count reachable by always picking the better gate and dodging every hazard. */
-export function bestTroops(rows: Row[], start: number): number {
-  let t = start;
-  for (const row of rows) {
-    if (row.type === 'gates') t = Math.max(applyGate(t, row.left), applyGate(t, row.right));
-    else if (row.type === 'sprint') t = Math.max(t, applyGate(t, row.other));
-  }
-  return t;
+/** The weapon pickups a stage offers, by row. */
+function weaponRows(s: number, rows: number): Map<number, WeaponId> {
+  const m = new Map<number, WeaponId>();
+  if (s >= 1) m.set(3, 'crossbow');
+  if (s >= 4) m.set(Math.floor(rows * 0.45) + 1, 'volley');
+  if (s >= 8) m.set(Math.floor(rows * 0.75), 'fire');
+  return m;
 }
 
 export function generateStage(index: number): Stage {
   const s = index;
-  const rng = createRng(1009 * (index + 1));
-  const rowCount = 10 + s;
-  const rows: Row[] = [];
-  let best = CHALLENGE_START_TROOPS;
+  const rng = createRng(7919 * (index + 1));
+  const rows = 14 + Math.round(s * 1.2);
+  const midBoss = s >= 2 ? Math.floor(rows / 2) : -1;
+  const weapons = weaponRows(s, rows);
+  const f = pressure(s);
+  const spawns: Spawn[] = [];
 
-  for (let i = 0; i < rowCount; i++) {
-    const y = FIRST_ROW_Y + i * ROW_SPACING;
-    const side: Side = rng() < 0.5 ? 'left' : 'right';
-    const r = rng();
-    let row: Row;
+  // A first guess of a careful player's army; calibrate() replaces it with measured firepower.
+  let troops = CHALLENGE_START_TROOPS;
+  let weapon: WeaponId = 'bow';
+  const dps = () => troops * WEAPONS[weapon].dps;
+
+  for (let i = 0; i < rows; i++) {
+    const at = 0.6 + i * ROW_INTERVAL;
+    const goodLeft = rng() < 0.5;
+    const [goodX, badX] = goodLeft ? [LANE_X.left, LANE_X.right] : [LANE_X.right, LANE_X.left];
 
     if (i === 0) {
-      const good: GateOp = { kind: 'add', value: randInt(rng, 6, 10) };
-      const bad: GateOp = { kind: 'sub', value: randInt(rng, 2, 5) };
-      row = side === 'left' ? { type: 'gates', y, left: good, right: bad } : { type: 'gates', y, left: bad, right: good };
-    } else if (i < rowCount - 1 && r < 0.12 + s * 0.01) {
-      row = { type: 'enemy', y, side, count: Math.max(5, Math.round(best * 0.4)) };
-    } else if (i < rowCount - 1 && s >= 2 && r < 0.24 + s * 0.015) {
-      row = { type: 'tower', y, side, dps: Math.max(4, Math.round(best * 0.25)), range: 150 };
-    } else if (i < rowCount - 1 && s >= 1 && r < 0.36 + s * 0.015) {
-      row = { type: 'sprint', y, sprintSide: side, other: { kind: 'add', value: randInt(rng, 3, 6 + s) } };
+      const good: GateOp = { kind: 'add', value: randInt(rng, 3, 5) };
+      spawns.push({ type: 'gate', at, x: goodX, op: good });
+      spawns.push({ type: 'gate', at, x: badX, op: { kind: 'sub', value: 2 } });
+      troops = applyGate(troops, good);
+    } else if (weapons.has(i)) {
+      const w = weapons.get(i)!;
+      spawns.push({ type: 'weapon', at, x: goodX, weapon: w });
+      spawns.push({ type: 'gate', at, x: badX, op: { kind: 'add', value: randInt(rng, 2, 4) } });
+      weapon = w;
+    } else if (i === midBoss) {
+      spawns.push({ type: 'boss', at, x: 202, hp: midBossSeconds(s), final: false });
     } else {
-      const a = goodOp(rng, s);
-      let b = rng() < 0.65 ? badOp(rng, s) : goodOp(rng, s);
-      if (sameOp(a, b)) b = badOp(rng, s);
-      row = side === 'left' ? { type: 'gates', y, left: a, right: b } : { type: 'gates', y, left: b, right: a };
+      const r = rng();
+      if (r < 0.42) {
+        const a = goodOp(rng, s);
+        const b = rng() < 0.7 ? badOp(rng, s) : goodOp(rng, s);
+        spawns.push({ type: 'gate', at, x: goodX, op: a });
+        spawns.push({ type: 'gate', at, x: badX, op: b });
+        troops = Math.max(applyGate(troops, a), applyGate(troops, b));
+      } else if (r < 0.78) {
+        const count = randInt(rng, 1, Math.min(3, 1 + Math.floor(s / 3)));
+        for (let k = 0; k < count; k++) {
+          const x = Math.round(70 + ((k + rng()) / count) * 265);
+          spawns.push({ type: 'enemy', at: at + k * 0.35, x, hp: (f * ROW_INTERVAL) / count });
+        }
+      } else {
+        // a gate in one lane while soldiers march down the other
+        const a = goodOp(rng, s);
+        spawns.push({ type: 'gate', at, x: goodX, op: a });
+        spawns.push({ type: 'enemy', at, x: badX, hp: f * ROW_INTERVAL * 0.6 });
+        troops = applyGate(troops, a);
+      }
     }
-
-    rows.push(row);
-    best = bestTroops([row], best);
   }
 
-  // Defenders are a share of the best possible army when starting from the challenge-mode baseline,
-  // so every stage is winnable with no upgrades, and upgrades make it faster and safer.
-  const factor = 0.45 + (0.35 * s) / 11;
+  const finalAt = 0.6 + rows * ROW_INTERVAL + 0.5;
+  spawns.push({ type: 'boss', at: finalAt, x: 202, hp: finalBossSeconds(s), final: true });
+  spawns.sort((a, b) => a.at - b.at);
+
   const meta = STAGE_META[index];
-  return {
+  const layout: Stage = {
     id: index + 1,
     name: meta.name,
     region: meta.region,
-    length: FIRST_ROW_Y + (rowCount - 1) * ROW_SPACING + 500,
-    rows,
-    defenders: Math.max(5, Math.round(best * factor)),
+    spawns,
     baseGold: 30 + s * 20,
     incomePerHour: 5 * (index + 1),
   };
+  // Until calibrated, an enemy's hp holds its load in seconds of fire; start from the greedy estimate.
+  return calibrate(layout, () => dps());
+}
+
+/**
+ * Turns each enemy's load (seconds of full fire) into hit points, using the firepower a careful
+ * player actually has when it appears. The bot plays the stage a few times to measure that.
+ */
+function calibrate(layout: Stage, fallbackDps: () => number): Stage {
+  const loads = layout.spawns.map((sp) => (sp.type === 'enemy' || sp.type === 'boss' ? sp.hp : 0));
+  let dpsAt = (_t: number) => fallbackDps();
+  let scale = 1;
+  const build = (): Stage => ({
+    ...layout,
+    spawns: layout.spawns.map((sp, i) =>
+      sp.type === 'enemy' || sp.type === 'boss' ? { ...sp, hp: Math.max(3, Math.round(loads[i] * scale * dpsAt(sp.at))) } : sp,
+    ),
+  });
+  const play = (stage: Stage) => {
+    const samples: number[] = [];
+    const state = createBattle(stage, { startTroops: CHALLENGE_START_TROOPS, power: 1, startWeapon: 'bow' });
+    let guard = 0;
+    while (state.phase === 'run' && guard++ < 60 * 300) {
+      state.targetX = chooseX(state);
+      step(state);
+      if (guard % 15 === 0) samples.push(squadDps(state.troops, state.weapon, 1));
+    }
+    return { won: state.phase === 'won', samples };
+  };
+
+  for (let pass = 0; pass < 3; pass++) {
+    const { samples } = play(build());
+    const lastSample = samples[samples.length - 1] ?? fallbackDps();
+    // firepower when the enemy reaches mid-field, where most of the shooting happens
+    dpsAt = (t) => Math.max(3, samples[Math.floor(((t + TRAVEL_TIME * 0.5) * 60) / 15)] ?? lastSample);
+  }
+  // make sure careful play can always win; soften the stage until the bot clears it
+  let stage = build();
+  for (let tries = 0; tries < 8 && !play(stage).won; tries++) {
+    scale *= 0.88;
+    stage = build();
+  }
+  return stage;
 }
 
 export const STAGES: Stage[] = STAGE_META.map((_, i) => generateStage(i));
 
+/** Rough length of a stage in seconds, for display. */
+export function stageSeconds(stage: Stage): number {
+  const last = stage.spawns[stage.spawns.length - 1];
+  return Math.round(last.at + TRAVEL_TIME * 0.6);
+}

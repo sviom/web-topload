@@ -1,32 +1,68 @@
-import { applyGate } from './gates';
-import type { Row, Side, Stage } from './types';
+import { WEAPONS, applyGate, improveGate } from './gates';
+import type { GateOp, Spawn, Stage, WeaponId } from './types';
 
-export const TRACK_WIDTH = 405;
-export const TRACK_MID = TRACK_WIDTH / 2;
-export const X_MIN = 50;
-export const X_MAX = TRACK_WIDTH - 50;
-export const FORWARD_SPEED = 240; // world units per second
-export const LATERAL_SPEED = 700;
-export const SPRINT_MULTIPLIER = 1.5;
-export const SPRINT_SECONDS = 5;
-export const SIEGE_RATE = 0.8; // share of the army that clashes with the wall each second
+export const FIELD_WIDTH = 405;
+export const FIELD_MID = FIELD_WIDTH / 2;
+export const LINE_Y = 600; // where the squad stands
+export const SPAWN_Y = -40;
+export const X_MIN = 40;
+export const X_MAX = FIELD_WIDTH - 40;
+export const LANE_X = { left: 112, right: 293 } as const;
+export const SCROLL_SPEED = 95; // px per second for gates, pickups and soldiers
+export const BOSS_SPEED = 38;
+export const LATERAL_SPEED = 650;
+export const FIRE_RATE = 5; // volleys per second
+export const ARROW_SPEED = 900;
 export const STEP = 1 / 60; // fixed simulation step, so recorded times are fair
+/** Seconds of the squad's full fire it takes to raise a gate's number by one. */
+export const GATE_FIRE_SECONDS = 0.3;
 
-export type Phase = 'run' | 'siege' | 'won' | 'lost';
+export const SIZES = {
+  gate: { w: 150, h: 44 },
+  weapon: { w: 56, h: 44 },
+  enemy: { w: 62, h: 40 },
+  boss: { w: 180, h: 72 },
+} as const;
+
+/** Time for something at normal speed to travel from the spawn line to the squad. */
+export const TRAVEL_TIME = (LINE_Y - SPAWN_Y) / SCROLL_SPEED;
+
+export type Phase = 'run' | 'won' | 'lost';
+
+export interface Entity {
+  id: number;
+  type: Spawn['type'];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hp: number;
+  maxHp: number;
+  op?: GateOp;
+  progress: number;
+  weapon?: WeaponId;
+  final?: boolean;
+}
+
+export interface Arrow {
+  x: number;
+  y: number;
+  w: number;
+  damage: number;
+}
 
 export type BattleEvent =
-  | { kind: 'gate'; row: number; side: Side; before: number; after: number }
-  | { kind: 'enemy'; row: number; lost: number }
-  | { kind: 'sprint'; row: number }
-  | { kind: 'wall' }
+  | { kind: 'gate'; x: number; before: number; after: number }
+  | { kind: 'weapon'; weapon: WeaponId }
+  | { kind: 'breach'; x: number; lost: number }
+  | { kind: 'kill'; x: number; y: number; boss: boolean }
   | { kind: 'end'; won: boolean };
 
 export interface BattleOptions {
   startTroops: number;
-  /** Defenders removed per clashing soldier at the wall (1 = one for one). */
+  /** Damage multiplier on every arrow. */
   power: number;
-  /** Multiplier on archer tower damage. */
-  towerDamage: number;
+  startWeapon: WeaponId;
 }
 
 export interface BattleState {
@@ -34,23 +70,16 @@ export interface BattleState {
   options: BattleOptions;
   phase: Phase;
   troops: number;
-  peakTroops: number;
-  defenders: number;
+  weapon: WeaponId;
   x: number;
   targetX: number;
-  distance: number;
   time: number;
-  sprintLeft: number;
-  nextRow: number;
+  nextSpawn: number;
+  nextId: number;
+  volleyTimer: number;
+  entities: Entity[];
+  arrows: Arrow[];
   events: BattleEvent[];
-}
-
-export function sideOf(x: number): Side {
-  return x < TRACK_MID ? 'left' : 'right';
-}
-
-export function sideCenter(side: Side): number {
-  return side === 'left' ? (X_MIN + TRACK_MID) / 2 : (TRACK_MID + X_MAX) / 2;
 }
 
 export function createBattle(stage: Stage, options: BattleOptions): BattleState {
@@ -59,107 +88,165 @@ export function createBattle(stage: Stage, options: BattleOptions): BattleState 
     options,
     phase: 'run',
     troops: options.startTroops,
-    peakTroops: options.startTroops,
-    defenders: stage.defenders,
-    x: TRACK_MID,
-    targetX: TRACK_MID,
-    distance: 0,
+    weapon: options.startWeapon,
+    x: FIELD_MID,
+    targetX: FIELD_MID,
     time: 0,
-    sprintLeft: 0,
-    nextRow: 0,
+    nextSpawn: 0,
+    nextId: 1,
+    volleyTimer: 0,
+    entities: [],
+    arrows: [],
     events: [],
   };
 }
 
-function crossRow(state: BattleState, row: Row, index: number): void {
-  const side = sideOf(state.x);
-  switch (row.type) {
-    case 'gates': {
-      const before = Math.floor(state.troops);
-      state.troops = applyGate(state.troops, side === 'left' ? row.left : row.right);
-      state.events.push({ kind: 'gate', row: index, side, before, after: state.troops });
-      break;
-    }
+/** Total damage per second the squad deals right now. */
+export function squadDps(troops: number, weapon: WeaponId, power: number): number {
+  return Math.floor(troops) * WEAPONS[weapon].dps * power;
+}
+
+function spawnEntity(state: BattleState, s: Spawn): Entity {
+  const size = SIZES[s.type];
+  const base: Entity = { id: state.nextId++, type: s.type, x: s.x, y: SPAWN_Y, w: size.w, h: size.h, hp: 0, maxHp: 0, progress: 0 };
+  switch (s.type) {
+    case 'gate':
+      return { ...base, op: s.op };
+    case 'weapon':
+      return { ...base, weapon: s.weapon };
     case 'enemy':
-      if (side === row.side) {
-        const lost = Math.min(Math.floor(state.troops), row.count);
-        state.troops -= lost;
-        state.events.push({ kind: 'enemy', row: index, lost });
-      }
-      break;
-    case 'sprint':
-      if (side === row.sprintSide) {
-        state.sprintLeft = SPRINT_SECONDS;
-        state.events.push({ kind: 'sprint', row: index });
-      } else {
-        const before = Math.floor(state.troops);
-        state.troops = applyGate(state.troops, row.other);
-        state.events.push({ kind: 'gate', row: index, side, before, after: state.troops });
-      }
-      break;
-    case 'tower':
-      break; // towers act over a zone, see stepRun
+      return { ...base, hp: s.hp, maxHp: s.hp };
+    case 'boss':
+      return { ...base, hp: s.hp, maxHp: s.hp, final: s.final, y: SPAWN_Y - 20 };
   }
 }
 
-function finish(state: BattleState, won: boolean): void {
+const overlaps = (x: number, e: Entity) => Math.abs(x - e.x) <= e.w / 2;
+
+function shootable(e: Entity): boolean {
+  if (e.type === 'enemy' || e.type === 'boss') return e.hp > 0;
+  return e.type === 'gate' && e.op!.kind !== 'mul';
+}
+
+function finish(state: BattleState, won: boolean) {
   state.phase = won ? 'won' : 'lost';
   if (!won) state.troops = 0;
   state.events.push({ kind: 'end', won });
 }
 
-function stepRun(state: BattleState, dt: number): void {
-  const dx = state.targetX - state.x;
-  const maxMove = LATERAL_SPEED * dt;
-  state.x += Math.abs(dx) <= maxMove ? dx : Math.sign(dx) * maxMove;
-  state.x = Math.min(X_MAX, Math.max(X_MIN, state.x));
-
-  const speed = FORWARD_SPEED * (state.sprintLeft > 0 ? SPRINT_MULTIPLIER : 1);
-  state.sprintLeft = Math.max(0, state.sprintLeft - dt);
-  state.distance = Math.min(state.stage.length, state.distance + speed * dt);
-  state.time += dt;
-
-  const rows = state.stage.rows;
-  while (state.nextRow < rows.length && rows[state.nextRow].y <= state.distance) {
-    crossRow(state, rows[state.nextRow], state.nextRow);
-    state.nextRow++;
-  }
-
-  const side = sideOf(state.x);
-  for (const row of rows) {
-    if (row.type === 'tower' && row.side === side && Math.abs(state.distance - row.y) <= row.range) {
-      state.troops = Math.max(0, state.troops - row.dps * state.options.towerDamage * dt);
-    }
-  }
-
-  state.peakTroops = Math.max(state.peakTroops, state.troops);
-  if (state.troops < 1) {
-    finish(state, false);
-  } else if (state.distance >= state.stage.length) {
-    state.phase = 'siege';
-    state.events.push({ kind: 'wall' });
+function fire(state: BattleState) {
+  const w = WEAPONS[state.weapon];
+  const total = squadDps(state.troops, state.weapon, state.options.power) / FIRE_RATE;
+  if (total <= 0) return;
+  for (let k = 0; k < w.shots; k++) {
+    const x = state.x + (k - (w.shots - 1) / 2) * w.spread;
+    state.arrows.push({ x, y: LINE_Y - 24, w: w.width, damage: total / w.shots });
   }
 }
 
-function stepSiege(state: BattleState, dt: number): void {
-  state.time += dt;
-  const clash = state.troops * SIEGE_RATE * dt;
-  const needed = state.defenders / state.options.power;
-  if (clash >= needed) {
-    state.troops -= needed;
-    state.defenders = 0;
-  } else {
-    state.troops -= clash;
-    state.defenders -= clash * state.options.power;
+function hit(state: BattleState, e: Entity, damage: number) {
+  if (e.type === 'gate') {
+    // measured in seconds of fire, so a big army raises gates no faster than a small one
+    e.progress += damage / Math.max(1, squadDps(state.troops, state.weapon, state.options.power));
+    while (e.progress >= GATE_FIRE_SECONDS && e.op!.kind !== 'mul') {
+      e.progress -= GATE_FIRE_SECONDS;
+      e.op = improveGate(e.op!);
+    }
+    return;
   }
-  if (state.defenders <= 0) finish(state, state.troops >= 1);
-  else if (state.troops < 1) finish(state, false);
+  e.hp -= damage;
+  if (e.hp <= 0) {
+    e.hp = 0;
+    state.events.push({ kind: 'kill', x: e.x, y: e.y, boss: e.type === 'boss' });
+    if (e.final) finish(state, true);
+  }
+}
+
+function moveArrows(state: BattleState, dt: number) {
+  const dy = ARROW_SPEED * dt;
+  const kept: Arrow[] = [];
+  for (const a of state.arrows) {
+    const top = a.y - dy;
+    let target: Entity | null = null;
+    for (const e of state.entities) {
+      if (!shootable(e) || Math.abs(a.x - e.x) > e.w / 2 + a.w / 2) continue;
+      // swept test: did the arrow pass the entity's bottom edge during this step?
+      const bottom = e.y + e.h / 2;
+      if (bottom >= top && e.y - e.h / 2 <= a.y && (!target || e.y > target.y)) target = e;
+    }
+    if (target) hit(state, target, a.damage);
+    else if (top > -60) kept.push({ ...a, y: top });
+    if (state.phase !== 'run') return;
+  }
+  state.arrows = kept;
+}
+
+function reachLine(state: BattleState, e: Entity) {
+  switch (e.type) {
+    case 'gate':
+      if (overlaps(state.x, e)) {
+        const before = Math.floor(state.troops);
+        state.troops = applyGate(state.troops, e.op!);
+        state.events.push({ kind: 'gate', x: e.x, before, after: state.troops });
+      }
+      break;
+    case 'weapon':
+      if (overlaps(state.x, e)) {
+        state.weapon = e.weapon!;
+        state.events.push({ kind: 'weapon', weapon: e.weapon! });
+      }
+      break;
+    case 'enemy':
+    case 'boss': {
+      if (e.hp <= 0) break;
+      if (e.final) {
+        state.events.push({ kind: 'breach', x: e.x, lost: Math.floor(state.troops) });
+        finish(state, false);
+        return;
+      }
+      const lost = Math.ceil(e.hp);
+      state.troops = Math.max(0, state.troops - lost);
+      state.events.push({ kind: 'breach', x: e.x, lost });
+      break;
+    }
+  }
 }
 
 /** Advance the battle by exactly one fixed step. */
 export function step(state: BattleState): void {
-  if (state.phase === 'run') stepRun(state, STEP);
-  else if (state.phase === 'siege') stepSiege(state, STEP);
+  if (state.phase !== 'run') return;
+  const dt = STEP;
+  state.time += dt;
+
+  const spawns = state.stage.spawns;
+  while (state.nextSpawn < spawns.length && spawns[state.nextSpawn].at <= state.time) {
+    state.entities.push(spawnEntity(state, spawns[state.nextSpawn++]));
+  }
+
+  const dx = state.targetX - state.x;
+  const maxMove = LATERAL_SPEED * dt;
+  state.x = Math.min(X_MAX, Math.max(X_MIN, state.x + (Math.abs(dx) <= maxMove ? dx : Math.sign(dx) * maxMove)));
+
+  state.volleyTimer -= dt;
+  if (state.volleyTimer <= 0) {
+    fire(state);
+    state.volleyTimer += 1 / FIRE_RATE;
+  }
+  moveArrows(state, dt);
+  if (state.phase !== 'run') return;
+
+  const kept: Entity[] = [];
+  for (const e of state.entities) {
+    if ((e.type === 'enemy' || e.type === 'boss') && e.hp <= 0) continue;
+    e.y += (e.type === 'boss' ? BOSS_SPEED : SCROLL_SPEED) * dt;
+    if (e.y >= LINE_Y) {
+      reachLine(state, e);
+      if (state.phase !== 'run') return;
+    } else kept.push(e);
+  }
+  state.entities = kept;
+
+  if (state.troops < 1) finish(state, false);
 }
 
 /** Recorded clear time in hundredths of a second. */
@@ -170,6 +257,5 @@ export function clearTimeCs(state: BattleState): number {
 export function formatTime(cs: number): string {
   const s = Math.floor(cs / 100);
   const m = Math.floor(s / 60);
-  const rest = cs % 100;
-  return `${m}:${String(s % 60).padStart(2, '0')}.${String(rest).padStart(2, '0')}`;
+  return `${m}:${String(s % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
 }

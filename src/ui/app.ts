@@ -11,7 +11,7 @@ import {
   starsFor,
   upgradeCost,
 } from '../game/economy';
-import { CHALLENGE_START_TROOPS, STAGES } from '../game/levels';
+import { CHALLENGE_START_TROOPS, STAGES, stageSeconds } from '../game/levels';
 import { NAME_MAX, addRecord, loadBoard, rankFor, topRecords, writeBoard, type Board } from '../game/ranking';
 import { loadSave, writeSave, type SaveData } from '../game/save';
 import type { BattleMode, BuildingId, HeroId } from '../game/types';
@@ -84,7 +84,7 @@ export function startApp(root: HTMLElement): void {
       <div class="title">
         <div class="logo">🏰</div>
         <h1>성문돌파</h1>
-        <p class="sub">관문을 골라 군대를 불리고, 성벽을 무너뜨리세요.</p>
+        <p class="sub">방어선을 지키며 화살로 적의 숫자를 깎고, 관문으로 병력을 불리세요.</p>
         ${notice}
         <div class="stack">
           <button class="primary" data-go="map">${save.conquered ? '이어하기' : '시작하기'}</button>
@@ -101,11 +101,12 @@ export function startApp(root: HTMLElement): void {
     show(`
       <header><button data-back>←</button><h2>조작 방법</h2><span></span></header>
       <div class="panel prose">
-        <p><b>이동</b>: 마우스를 좌우로 움직이거나, ←/→ 또는 A/D 키를 누르세요.</p>
-        <p><b>관문</b>: 파란 관문은 병력을 늘리고, 빨간 관문은 줄여요. ⚡ 질주 관문은 5초 동안 1.5배 빨라져요.</p>
-        <p><b>적 부대와 궁수탑</b>: 적 부대는 같은 수만큼 병력을 없애고, 궁수탑 옆 붉은 구역에서는 계속 병력이 줄어요. 반대편으로 피하세요.</p>
-        <p><b>성벽</b>: 남은 병력이 수비군보다 많으면 함락해요. 병력이 많을수록 더 빨리 무너뜨려요.</p>
-        <p><b>기록 도전</b>: 점령한 성에서 업그레이드와 영웅 없이 시작 병력 ${CHALLENGE_START_TROOPS}명으로 클리어 시간을 겨뤄요.</p>
+        <p><b>이동</b>: 마우스를 좌우로 움직이거나, ←/→ 또는 A/D 키를 누르세요. 부대는 방어선에 서서 앞으로 화살을 자동으로 쏴요.</p>
+        <p><b>적</b>: 위에서 내려오는 적의 숫자는 화살에 맞을 때마다 줄어요. 0이 되기 전에 방어선에 닿으면 남은 숫자만큼 병력이 줄어요.</p>
+        <p><b>관문</b>: 파란 관문 아래로 지나가면 병력이 늘고, 빨간 관문은 줄어요. 관문을 쏘면 숫자가 하나씩 좋아져요(−2 → −1 → +0 → +1). ×2 관문은 쏴도 그대로예요.</p>
+        <p><b>무기</b>: 노란 상자를 받으면 석궁, 연발 화살, 화염탄으로 바뀌어요.</p>
+        <p><b>보스</b>: 중간 보스는 숫자가 크고 느리게 와요. 마지막 적장을 쓰러뜨리면 승리, 방어선에 닿으면 패배예요.</p>
+        <p><b>기록 도전</b>: 점령한 성에서 업그레이드와 영웅 없이 시작 병력 ${CHALLENGE_START_TROOPS}명, 활로 시작해 적장을 쓰러뜨린 시간을 겨뤄요.</p>
         <p><b>일시정지</b>: Esc 또는 스페이스.</p>
       </div>`);
     on('[data-back]', () => title());
@@ -143,7 +144,7 @@ export function startApp(root: HTMLElement): void {
       <div class="map">${nodes}</div>
       <div class="panel detail">
         <h3>${s.id}. ${esc(s.name)} ${conquered ? `<span class="stars">${starText(save.stars[selected] ?? 0)}</span>` : ''}</h3>
-        <p class="muted">수비군 ${fmtNum(s.defenders)} · 보상 ${s.baseGold}+ 금화 · 점령 시 시간당 ${s.incomePerHour} 금화</p>
+        <p class="muted">약 ${stageSeconds(s)}초 · 보상 ${s.baseGold}+ 금화 · 점령 시 시간당 ${s.incomePerHour} 금화</p>
         <div class="row">
           <button class="primary" data-fight="normal">출전</button>
           <button data-fight="challenge" ${conquered ? '' : 'disabled'} title="${conquered ? '' : '점령한 성에서만 할 수 있어요'}">⏱ 기록 도전</button>
@@ -239,7 +240,7 @@ export function startApp(root: HTMLElement): void {
       timeCs: clearTimeCs(state),
       troops: Math.floor(state.troops),
       gold: 0,
-      stars: won ? starsFor(stage, state.troops) : 0,
+      stars: won ? starsFor(state.events.filter((e) => e.kind === 'breach').length) : 0,
       newConquest: false,
       starBonus: 0,
       rank: null,
@@ -277,20 +278,21 @@ export function startApp(root: HTMLElement): void {
       lines.push(`<p>💰 금화 +${fmtNum(info.gold)}${info.starBonus ? ` (별 3개 보너스 +${info.starBonus})` : ''}</p>`);
       if (info.newConquest) lines.push(`<p class="notice">${esc(stage.name)}을(를) 점령했어요! 이제 이 성에서 기록 도전을 할 수 있어요.</p>`);
       if (!info.won) lines.push('<p class="muted">영지에서 병영과 대장간을 업그레이드하고 다시 도전해 보세요.</p>');
+      else lines.push('<p class="muted small">별 3개: 방어선 돌파 없음 · 2개: 2번 이하</p>');
     } else if (info.won) {
       if (info.recorded) lines.push(`<p class="notice">${info.rank}위로 등록했어요!</p>`);
       else if (info.rank)
         lines.push(`
           <p class="notice">${info.rank}위 기록이에요! 이름을 남기세요.</p>
           <div class="row"><input id="name" maxlength="${NAME_MAX}" value="${esc(save.playerName)}" placeholder="이름 (최대 ${NAME_MAX}자)" /><button class="primary" data-record>등록</button></div>`);
-      else lines.push('<p class="muted">10위 안에 들지 못했어요. 질주 관문을 노려 보세요.</p>');
+      else lines.push('<p class="muted">10위 안에 들지 못했어요. 관문을 쏴서 병력을 더 키워 보세요.</p>');
     } else {
-      lines.push('<p class="muted">기록 도전은 업그레이드 없이 겨뤄요. 관문 선택과 회피가 관건이에요.</p>');
+      lines.push('<p class="muted">기록 도전은 업그레이드 없이 겨뤄요. 적을 놓치지 말고 관문을 쏴서 키워 보세요.</p>');
     }
 
     show(`
       <div class="result ${info.won ? 'win' : 'lose'}">
-        <h1>${info.won ? '함락 성공!' : '패배'}</h1>
+        <h1>${info.won ? '승리!' : '패배'}</h1>
         <p class="muted">${stage.id}. ${esc(stage.name)} · ${info.mode === 'challenge' ? '⏱ 기록 도전' : '일반 출전'}</p>
         ${lines.join('')}
         <div class="stack">
