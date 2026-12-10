@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyGate, improveGate } from './gates';
 import { STAGES, CHALLENGE_START_TROOPS } from './levels';
 import { autoplay } from './bot';
-import { LANE_X, createBattle, step, clearTimeCs, formatTime } from './battle';
+import { LANE_X, createBattle, squadColumns, step, clearTimeCs, formatTime } from './battle';
 import type { Spawn, Stage } from './types';
 import { battleOptions, battleGold, offlineGold, starsFor, upgradeCost } from './economy';
 import { addRecord, rankFor, topRecords, cleanName, type Board } from './ranking';
@@ -65,6 +65,29 @@ describe('battle', () => {
     state.targetX = LANE_X.left;
     for (let i = 0; i < 60 * 8; i++) step(state);
     expect(state.troops).toBeGreaterThan(11);
+  });
+
+  it('a gate behind a closed barrier gives nothing until the barrier is broken', () => {
+    const locked = (hp: number): Spawn[] => [
+      { type: 'barrier', at: 0, x: LANE_X.left, hp, group: 1 },
+      { type: 'gate', at: 0.5, x: LANE_X.left, op: { kind: 'add', value: 50 }, lock: 1 },
+    ];
+    const closed = createBattle(stage([...locked(1e6), boss]), challenge);
+    closed.targetX = LANE_X.left;
+    for (let i = 0; i < 60 * 9; i++) step(closed);
+    expect(closed.troops).toBe(10);
+
+    const open = createBattle(stage([...locked(5), boss]), challenge);
+    open.targetX = LANE_X.left;
+    for (let i = 0; i < 60 * 9; i++) step(open);
+    expect(open.events.some((e) => e.kind === 'open')).toBe(true);
+    expect(open.troops).toBe(60);
+  });
+
+  it('a bigger squad shoots a wider spread', () => {
+    expect(squadColumns(1)).toBe(1);
+    expect(squadColumns(100)).toBeGreaterThan(squadColumns(10));
+    expect(squadColumns(1e6)).toBe(5);
   });
 
   it('the final boss reaching the line loses the battle', () => {

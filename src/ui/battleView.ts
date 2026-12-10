@@ -1,6 +1,5 @@
 import {
-  FIELD_MID,
-  FIELD_WIDTH,
+    FIELD_WIDTH,
   GATE_FIRE_SECONDS,
   LINE_Y,
   STEP,
@@ -13,6 +12,9 @@ import {
   type BattleOptions,
   type BattleState,
   type Entity,
+  isLocked,
+  squadColumns,
+  squadWidth,
 } from '../game/battle';
 import { WEAPONS, gateLabel, isGoodGate } from '../game/gates';
 import type { Stage } from '../game/types';
@@ -23,8 +25,12 @@ const COUNTDOWN = 3;
 const KEY_STEP = 80;
 
 const COLORS = {
-  grass: '#8fbf6f',
-  grassDark: '#86b566',
+  water: '#3f7fd0',
+  stone: '#d8c9ad',
+  stoneDark: '#cdbd9f',
+  rail: '#a8977a',
+  gold: '#f0b429',
+  wood: '#8b5a2b',
   good: '#2f6fe0',
   bad: '#d9443b',
   weapon: '#e8a317',
@@ -194,15 +200,21 @@ export function mountBattle(
     ctx.fillText(text, x, y);
   }
 
-  function blob(cx: number, cy: number, n: number, color: string, radius: number, spread: number) {
+  /** Soldiers in neat rows, filling the given width. */
+  function formation(cx: number, cy: number, n: number, color: string, width: number, perRow: number) {
+    const cols = Math.min(n, perRow);
+    const rows = Math.ceil(n / perRow);
+    const gap = cols > 1 ? width / (cols - 1) : 0;
     ctx.fillStyle = color;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    ctx.lineWidth = 1;
     for (let i = 0; i < n; i++) {
-      const a = i * 2.4;
-      const r = Math.sqrt(i / Math.max(1, n)) * spread;
+      const r = Math.floor(i / perRow);
+      const c = i % perRow;
+      const x = cx - ((cols - 1) * gap) / 2 + c * gap;
+      const y = cy - ((rows - 1) * 9) / 2 + r * 9;
       ctx.beginPath();
-      ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.55, radius, 0, Math.PI * 2);
+      ctx.arc(x, y, 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
@@ -215,18 +227,38 @@ export function mountBattle(
     ctx.textBaseline = 'middle';
     if (e.type === 'gate') {
       const op = e.op!;
-      ctx.globalAlpha = 0.88;
-      ctx.fillStyle = isGoodGate(op) ? COLORS.good : COLORS.bad;
-      roundRect(x0, y0, e.w, e.h, 8);
+      const locked = isLocked(state, e);
+      const golden = op.kind === 'add' && op.value >= 10 && !e.small;
+      ctx.globalAlpha = locked ? 0.45 : 0.9;
+      ctx.fillStyle = locked ? '#8a8f98' : golden ? COLORS.gold : isGoodGate(op) ? COLORS.good : COLORS.bad;
+      roundRect(x0, y0, e.w, e.h, e.small ? 5 : 8);
       ctx.fill();
       ctx.globalAlpha = 1;
       ctx.fillStyle = COLORS.text;
-      ctx.font = 'bold 22px system-ui, sans-serif';
-      ctx.fillText(gateLabel(op), e.x, e.y + 1);
+      ctx.font = `bold ${e.small ? 15 : 22}px system-ui, sans-serif`;
+      ctx.fillText(locked ? `🔒 ${gateLabel(op)}` : gateLabel(op), e.x, e.y + 1);
       if (op.kind !== 'mul' && e.progress > 0) {
         ctx.fillStyle = 'rgba(255,255,255,0.8)';
         ctx.fillRect(x0 + 8, y0 + e.h - 6, (e.w - 16) * Math.min(1, e.progress / GATE_FIRE_SECONDS), 3);
       }
+    } else if (e.type === 'barrier') {
+      ctx.fillStyle = COLORS.wood;
+      roundRect(x0, y0, e.w, e.h, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#5e3b1a';
+      ctx.lineWidth = 2;
+      for (let x = x0 + 14; x < x0 + e.w; x += 14) {
+        ctx.beginPath();
+        ctx.moveTo(x, y0 + 3);
+        ctx.lineTo(x, y0 + e.h - 3);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      roundRect(e.x - 26, e.y - 11, 52, 22, 6);
+      ctx.fill();
+      ctx.fillStyle = COLORS.text;
+      ctx.font = 'bold 16px system-ui, sans-serif';
+      ctx.fillText(`${Math.ceil(e.hp)}`, e.x, e.y + 1);
     } else if (e.type === 'weapon') {
       const w = WEAPONS[e.weapon!];
       ctx.fillStyle = COLORS.weapon;
@@ -236,8 +268,8 @@ export function mountBattle(
       ctx.fillText(w.icon, e.x, e.y + 1);
       label(w.name, e.x, y0 - 12, COLORS.weapon, 14);
     } else if (e.type === 'enemy') {
-      const n = Math.max(1, Math.min(30, Math.ceil((30 * e.hp) / e.maxHp)));
-      blob(e.x, e.y, n, COLORS.enemy, 5, e.w / 2 - 6);
+      const n = Math.max(1, Math.min(40, Math.ceil((40 * e.hp) / e.maxHp)));
+      formation(e.x, e.y, n, COLORS.enemy, e.w - 12, 8);
       label(`${Math.ceil(e.hp)}`, e.x, y0 - 10, COLORS.enemy, 18);
     } else {
       ctx.fillStyle = COLORS.boss;
@@ -259,14 +291,20 @@ export function mountBattle(
   function draw() {
     ctx.save();
     if (shake > 0.3) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
-    ctx.fillStyle = COLORS.grass;
+    ctx.fillStyle = COLORS.water;
     ctx.fillRect(-10, -10, W + 20, H + 20);
-    // scrolling stripes show the enemy advancing
-    ctx.fillStyle = COLORS.grassDark;
-    const offset = (state.time * 95) % 80;
-    for (let y = -80 + offset; y < H; y += 80) ctx.fillRect(-10, y, W + 20, 40);
-    ctx.fillStyle = 'rgba(255,255,255,0.35)';
-    ctx.fillRect(FIELD_MID - 1, 0, 2, LINE_Y);
+    ctx.fillStyle = COLORS.stone;
+    ctx.fillRect(18, -10, W - 36, H + 20);
+    // paving stripes scroll to show the enemy advancing
+    ctx.fillStyle = COLORS.stoneDark;
+    const offset = (state.time * 95) % 60;
+    for (let y = -60 + offset; y < H; y += 60) ctx.fillRect(18, y, W - 36, 30);
+    ctx.fillStyle = COLORS.rail;
+    ctx.fillRect(14, -10, 8, H + 20);
+    ctx.fillRect(W - 22, -10, 8, H + 20);
+    ctx.fillStyle = 'rgba(120,104,80,0.45)';
+    ctx.fillRect(139, 0, 4, LINE_Y);
+    ctx.fillRect(262, 0, 4, LINE_Y);
 
     for (const e of state.entities) drawEntity(e);
 
@@ -286,9 +324,12 @@ export function mountBattle(
     ctx.fillRect(0, LINE_Y + 34, W, 14);
     for (let x = 4; x < W; x += 22) ctx.fillRect(x, LINE_Y + 24, 12, 12);
 
-    const n = Math.min(Math.floor(state.troops), 120);
-    blob(state.x, LINE_Y + 6, n, COLORS.army, 5, Math.min(60, 8 + Math.sqrt(n) * 5));
-    label(`${Math.floor(state.troops)}`, state.x, LINE_Y - 30, COLORS.army, 24);
+    const n = Math.min(Math.floor(state.troops), 60);
+    const perRow = Math.max(squadColumns(state.troops), Math.min(10, Math.ceil(Math.sqrt(n) * 1.4)));
+    const rows = Math.ceil(n / perRow);
+    // the squad grows upward from the wall
+    formation(state.x, LINE_Y + 20 - ((rows - 1) * 9) / 2, n, COLORS.army, Math.max(squadWidth(state.troops), (Math.min(n, perRow) - 1) * 9), perRow);
+    label(`${Math.floor(state.troops)}`, state.x, LINE_Y + 4 - rows * 9, COLORS.army, 24);
 
     for (const f of floaters) {
       ctx.globalAlpha = Math.max(0, Math.min(1, f.life));

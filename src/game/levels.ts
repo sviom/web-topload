@@ -1,4 +1,4 @@
-import { LANE_X, TRAVEL_TIME, createBattle, squadDps, step } from './battle';
+import { LANES, TRAVEL_TIME, createBattle, squadDps, step } from './battle';
 import { chooseX } from './bot';
 import { WEAPONS, applyGate } from './gates';
 import { createRng, randInt } from './rng';
@@ -67,49 +67,66 @@ export function generateStage(index: number): Stage {
   let weapon: WeaponId = 'bow';
   const dps = () => troops * WEAPONS[weapon].dps;
 
+  let group = 0;
+  const lanes = () => {
+    const order = [...LANES];
+    for (let k = order.length - 1; k > 0; k--) {
+      const j = Math.floor(rng() * (k + 1));
+      [order[k], order[j]] = [order[j], order[k]];
+    }
+    return order;
+  };
+
   for (let i = 0; i < rows; i++) {
     const at = 0.6 + i * ROW_INTERVAL;
-    const goodLeft = rng() < 0.5;
-    const [goodX, badX] = goodLeft ? [LANE_X.left, LANE_X.right] : [LANE_X.right, LANE_X.left];
+    const [laneA, laneB, laneC] = lanes();
 
     if (i === 0) {
       const good: GateOp = { kind: 'add', value: randInt(rng, 3, 5) };
-      spawns.push({ type: 'gate', at, x: goodX, op: good });
-      spawns.push({ type: 'gate', at, x: badX, op: { kind: 'sub', value: 2 } });
+      spawns.push({ type: 'gate', at, x: laneA, op: good });
+      spawns.push({ type: 'gate', at, x: laneB, op: { kind: 'sub', value: 2 } });
       troops = applyGate(troops, good);
     } else if (weapons.has(i)) {
       const w = weapons.get(i)!;
-      spawns.push({ type: 'weapon', at, x: goodX, weapon: w });
-      spawns.push({ type: 'gate', at, x: badX, op: { kind: 'add', value: randInt(rng, 2, 4) } });
+      spawns.push({ type: 'weapon', at, x: laneA, weapon: w });
+      spawns.push({ type: 'gate', at, x: laneB, op: { kind: 'add', value: randInt(rng, 2, 4) } });
       weapon = w;
     } else if (i === midBoss) {
-      spawns.push({ type: 'boss', at, x: 202, hp: midBossSeconds(s), final: false });
+      spawns.push({ type: 'boss', at, x: LANES[1], hp: midBossSeconds(s), final: false });
     } else {
       const r = rng();
-      if (r < 0.42) {
+      if (r < 0.25) {
+        // two gates to choose from
         const a = goodOp(rng, s);
         const b = rng() < 0.7 ? badOp(rng, s) : goodOp(rng, s);
-        spawns.push({ type: 'gate', at, x: goodX, op: a });
-        spawns.push({ type: 'gate', at, x: badX, op: b });
+        spawns.push({ type: 'gate', at, x: laneA, op: a });
+        spawns.push({ type: 'gate', at, x: laneB, op: b });
+        if (s >= 3 && rng() < 0.5) spawns.push({ type: 'enemy', at, x: laneC, hp: f * ROW_INTERVAL * 0.4 });
         troops = Math.max(applyGate(troops, a), applyGate(troops, b));
-      } else if (r < 0.78) {
-        const count = randInt(rng, 1, Math.min(3, 1 + Math.floor(s / 3)));
-        for (let k = 0; k < count; k++) {
-          const x = Math.round(70 + ((k + rng()) / count) * 265);
-          spawns.push({ type: 'enemy', at: at + k * 0.35, x, hp: (f * ROW_INTERVAL) / count });
-        }
+      } else if (r < 0.45) {
+        // a long chain of +1 gates in one lane while soldiers march down another
+        const links = randInt(rng, 6, 10);
+        for (let k = 0; k < links; k++) spawns.push({ type: 'gate', at: at + k * 0.24, x: laneA, op: { kind: 'add', value: 1 }, small: true });
+        spawns.push({ type: 'enemy', at: at + 0.3, x: laneB, hp: f * ROW_INTERVAL * 0.7 });
+        troops += links;
+      } else if (r < 0.62) {
+        // a big golden gate behind a barrier: break the door open in time to collect it
+        const bonus = Math.max(10, Math.round(troops * (0.3 + rng() * 0.2)));
+        const id = ++group;
+        spawns.push({ type: 'barrier', at, x: laneA, hp: 0.7, group: id });
+        spawns.push({ type: 'gate', at: at + 0.5, x: laneA, op: { kind: 'add', value: bonus }, lock: id });
+        spawns.push({ type: 'enemy', at: at + 0.2, x: laneB, hp: f * ROW_INTERVAL * 0.5 });
+        troops += bonus;
       } else {
-        // a gate in one lane while soldiers march down the other
-        const a = goodOp(rng, s);
-        spawns.push({ type: 'gate', at, x: goodX, op: a });
-        spawns.push({ type: 'enemy', at, x: badX, hp: f * ROW_INTERVAL * 0.6 });
-        troops = applyGate(troops, a);
+        const count = randInt(rng, 1, Math.min(3, 1 + Math.floor(s / 3)));
+        const xs = [laneA, laneB, laneC];
+        for (let k = 0; k < count; k++) spawns.push({ type: 'enemy', at: at + k * 0.35, x: xs[k], hp: (f * ROW_INTERVAL) / count });
       }
     }
   }
 
   const finalAt = 0.6 + rows * ROW_INTERVAL + 0.5;
-  spawns.push({ type: 'boss', at: finalAt, x: 202, hp: finalBossSeconds(s), final: true });
+  spawns.push({ type: 'boss', at: finalAt, x: LANES[1], hp: finalBossSeconds(s), final: true });
   spawns.sort((a, b) => a.at - b.at);
 
   const meta = STAGE_META[index];
@@ -130,13 +147,14 @@ export function generateStage(index: number): Stage {
  * player actually has when it appears. The bot plays the stage a few times to measure that.
  */
 function calibrate(layout: Stage, fallbackDps: () => number): Stage {
-  const loads = layout.spawns.map((sp) => (sp.type === 'enemy' || sp.type === 'boss' ? sp.hp : 0));
+  const hasHp = (sp: Spawn) => sp.type === 'enemy' || sp.type === 'boss' || sp.type === 'barrier';
+  const loads = layout.spawns.map((sp) => (hasHp(sp) ? (sp as { hp: number }).hp : 0));
   let dpsAt = (_t: number) => fallbackDps();
   let scale = 1;
   const build = (): Stage => ({
     ...layout,
     spawns: layout.spawns.map((sp, i) =>
-      sp.type === 'enemy' || sp.type === 'boss' ? { ...sp, hp: Math.max(3, Math.round(loads[i] * scale * dpsAt(sp.at))) } : sp,
+      hasHp(sp) ? { ...sp, hp: Math.max(3, Math.round(loads[i] * (sp.type === 'barrier' ? 1 : scale) * dpsAt(sp.at))) } : sp,
     ),
   });
   const play = (stage: Stage) => {

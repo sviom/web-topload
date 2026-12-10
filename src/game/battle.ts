@@ -7,7 +7,8 @@ export const LINE_Y = 600; // where the squad stands
 export const SPAWN_Y = -40;
 export const X_MIN = 40;
 export const X_MAX = FIELD_WIDTH - 40;
-export const LANE_X = { left: 112, right: 293 } as const;
+export const LANE_X = { left: 80, mid: 202, right: 325 } as const;
+export const LANES = [LANE_X.left, LANE_X.mid, LANE_X.right];
 export const SCROLL_SPEED = 95; // px per second for gates, pickups and soldiers
 export const BOSS_SPEED = 38;
 export const LATERAL_SPEED = 650;
@@ -18,11 +19,13 @@ export const STEP = 1 / 60; // fixed simulation step, so recorded times are fair
 export const GATE_FIRE_SECONDS = 0.3;
 
 export const SIZES = {
-  gate: { w: 150, h: 44 },
+  gate: { w: 110, h: 40 },
   weapon: { w: 56, h: 44 },
-  enemy: { w: 62, h: 40 },
+  enemy: { w: 100, h: 44 },
   boss: { w: 180, h: 72 },
+  barrier: { w: 112, h: 30 },
 } as const;
+export const SMALL_GATE_H = 22;
 
 /** Time for something at normal speed to travel from the spawn line to the squad. */
 export const TRAVEL_TIME = (LINE_Y - SPAWN_Y) / SCROLL_SPEED;
@@ -42,6 +45,9 @@ export interface Entity {
   progress: number;
   weapon?: WeaponId;
   final?: boolean;
+  lock?: number;
+  group?: number;
+  small?: boolean;
 }
 
 export interface Arrow {
@@ -56,6 +62,7 @@ export type BattleEvent =
   | { kind: 'weapon'; weapon: WeaponId }
   | { kind: 'breach'; x: number; lost: number }
   | { kind: 'kill'; x: number; y: number; boss: boolean }
+  | { kind: 'open'; x: number; y: number }
   | { kind: 'end'; won: boolean };
 
 export interface BattleOptions {
@@ -80,6 +87,8 @@ export interface BattleState {
   entities: Entity[];
   arrows: Arrow[];
   events: BattleEvent[];
+  /** Barrier groups that have been broken open. */
+  opened: number[];
 }
 
 export function createBattle(stage: Stage, options: BattleOptions): BattleState {
@@ -98,6 +107,7 @@ export function createBattle(stage: Stage, options: BattleOptions): BattleState 
     entities: [],
     arrows: [],
     events: [],
+    opened: [],
   };
 }
 
@@ -111,7 +121,9 @@ function spawnEntity(state: BattleState, s: Spawn): Entity {
   const base: Entity = { id: state.nextId++, type: s.type, x: s.x, y: SPAWN_Y, w: size.w, h: size.h, hp: 0, maxHp: 0, progress: 0 };
   switch (s.type) {
     case 'gate':
-      return { ...base, op: s.op };
+      return { ...base, op: s.op, lock: s.lock, small: s.small, h: s.small ? SMALL_GATE_H : size.h };
+    case 'barrier':
+      return { ...base, hp: s.hp, maxHp: s.hp, group: s.group };
     case 'weapon':
       return { ...base, weapon: s.weapon };
     case 'enemy':
@@ -123,9 +135,23 @@ function spawnEntity(state: BattleState, s: Spawn): Entity {
 
 const overlaps = (x: number, e: Entity) => Math.abs(x - e.x) <= e.w / 2;
 
+export function isLocked(state: BattleState, e: Entity): boolean {
+  return e.lock !== undefined && !state.opened.includes(e.lock);
+}
+
 function shootable(e: Entity): boolean {
-  if (e.type === 'enemy' || e.type === 'boss') return e.hp > 0;
-  return e.type === 'gate' && e.op!.kind !== 'mul';
+  if (e.type === 'enemy' || e.type === 'boss' || e.type === 'barrier') return e.hp > 0;
+  // chain links and gates behind a closed barrier let arrows through
+  return e.type === 'gate' && e.op!.kind !== 'mul' && !e.small && e.lock === undefined;
+}
+
+/** How many soldiers shoot side by side: a bigger squad covers a wider stretch. */
+export function squadColumns(troops: number): number {
+  return Math.max(1, Math.min(5, 1 + Math.floor(Math.sqrt(Math.max(0, troops)) / 2.5)));
+}
+
+export function squadWidth(troops: number): number {
+  return (squadColumns(troops) - 1) * 18;
 }
 
 function finish(state: BattleState, won: boolean) {
@@ -138,9 +164,15 @@ function fire(state: BattleState) {
   const w = WEAPONS[state.weapon];
   const total = squadDps(state.troops, state.weapon, state.options.power) / FIRE_RATE;
   if (total <= 0) return;
-  for (let k = 0; k < w.shots; k++) {
-    const x = state.x + (k - (w.shots - 1) / 2) * w.spread;
-    state.arrows.push({ x, y: LINE_Y - 24, w: w.width, damage: total / w.shots });
+  const cols = squadColumns(state.troops);
+  const width = squadWidth(state.troops);
+  const count = cols * w.shots;
+  for (let c = 0; c < cols; c++) {
+    const cx = state.x + (cols > 1 ? (c / (cols - 1) - 0.5) * width : 0);
+    for (let k = 0; k < w.shots; k++) {
+      const x = cx + (k - (w.shots - 1) / 2) * w.spread;
+      state.arrows.push({ x, y: LINE_Y - 24, w: w.width, damage: total / count });
+    }
   }
 }
 
@@ -157,6 +189,11 @@ function hit(state: BattleState, e: Entity, damage: number) {
   e.hp -= damage;
   if (e.hp <= 0) {
     e.hp = 0;
+    if (e.type === 'barrier') {
+      state.opened.push(e.group!);
+      state.events.push({ kind: 'open', x: e.x, y: e.y });
+      return;
+    }
     state.events.push({ kind: 'kill', x: e.x, y: e.y, boss: e.type === 'boss' });
     if (e.final) finish(state, true);
   }
@@ -183,8 +220,10 @@ function moveArrows(state: BattleState, dt: number) {
 
 function reachLine(state: BattleState, e: Entity) {
   switch (e.type) {
+    case 'barrier':
+      break;
     case 'gate':
-      if (overlaps(state.x, e)) {
+      if (overlaps(state.x, e) && !isLocked(state, e)) {
         const before = Math.floor(state.troops);
         state.troops = applyGate(state.troops, e.op!);
         state.events.push({ kind: 'gate', x: e.x, before, after: state.troops });
@@ -237,7 +276,7 @@ export function step(state: BattleState): void {
 
   const kept: Entity[] = [];
   for (const e of state.entities) {
-    if ((e.type === 'enemy' || e.type === 'boss') && e.hp <= 0) continue;
+    if ((e.type === 'enemy' || e.type === 'boss' || e.type === 'barrier') && e.hp <= 0) continue;
     e.y += (e.type === 'boss' ? BOSS_SPEED : SCROLL_SPEED) * dt;
     if (e.y >= LINE_Y) {
       reachLine(state, e);
