@@ -224,10 +224,21 @@ export function startApp(root: HTMLElement): void {
     const stage = STAGES[stageIndex];
     show(`<div class="battle-host">${mode === 'challenge' ? '<div class="badge">⏱ 기록 도전</div>' : ''}</div>`);
     const host = root.querySelector<HTMLElement>('.battle-host')!;
-    battle = mountBattle(host, stage, battleOptions(save, mode), (state) => {
-      battle = null;
-      finishBattle(stageIndex, mode, state);
-    });
+    battle = mountBattle(
+      host,
+      stage,
+      battleOptions(save, mode),
+      (state) => {
+        battle = null;
+        finishBattle(stageIndex, mode, state);
+      },
+      (to) => {
+        battle = null;
+        if (to === 'retry') fight(stageIndex, mode);
+        else if (to === 'map') map();
+        else title();
+      },
+    );
   }
 
   function finishBattle(stageIndex: number, mode: BattleMode, state: BattleState) {

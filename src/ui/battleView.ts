@@ -60,6 +60,8 @@ export function mountBattle(
   stage: Stage,
   options: BattleOptions,
   onEnd: (state: BattleState) => void,
+  /** Leaving from the pause menu: no reward and no record. */
+  onExit: (to: 'title' | 'map' | 'retry') => void,
 ): BattleView {
   const canvas = document.createElement('canvas');
   canvas.className = 'battle-canvas';
@@ -69,6 +71,17 @@ export function mountBattle(
   pauseBtn.textContent = 'Ⅱ';
   pauseBtn.title = '일시정지 (Esc)';
   host.appendChild(pauseBtn);
+  const menu = document.createElement('div');
+  menu.className = 'pause-menu';
+  menu.hidden = true;
+  menu.innerHTML = `
+    <h2>일시정지</h2>
+    <button class="primary" data-act="resume">계속하기</button>
+    <button data-act="retry">처음부터 다시</button>
+    <button data-act="map">지도로</button>
+    <button data-act="title">메인 화면으로</button>
+    <p>나가면 이번 전투의 보상과 기록은 남지 않아요.</p>`;
+  host.appendChild(menu);
 
   const ctx = canvas.getContext('2d')!;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -104,9 +117,18 @@ export function mountBattle(
   const setPaused = (p: boolean) => {
     if (ended) return;
     paused = p;
+    menu.hidden = !p;
     last = performance.now();
     acc = 0;
   };
+  menu.addEventListener('click', (e) => {
+    const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
+    if (!act) return;
+    if (act === 'resume') return setPaused(false);
+    cancelAnimationFrame(raf);
+    cleanup();
+    onExit(act as 'title' | 'map' | 'retry');
+  });
   const onKey = (e: KeyboardEvent, down: boolean) => {
     const k = e.key.toLowerCase();
     if (k === 'arrowleft' || k === 'a') keys.left = down;
@@ -362,7 +384,7 @@ export function mountBattle(
     ctx.textAlign = 'left';
     ctx.fillText(`${w.icon} ${w.name}`, 18, H - 25);
 
-    if (paused) overlay('일시정지', '클릭하거나 Esc를 누르면 계속해요');
+    if (paused) overlay('', '');
     else if (countdown > 0) overlay(`${Math.ceil(countdown)}`, '가운데 적을 막으며, 양옆 보상을 챙기세요');
     else if (ended) overlay(state.phase === 'won' ? '승리!' : '패배', '');
   }
@@ -370,7 +392,7 @@ export function mountBattle(
   function overlay(title: string, sub: string) {
     ctx.fillStyle = 'rgba(0,0,0,0.35)';
     ctx.fillRect(0, 0, W, H);
-    label(title, W / 2, H / 2 - 20, COLORS.ink, 56);
+    if (title) label(title, W / 2, H / 2 - 20, COLORS.ink, 56);
     if (sub) label(sub, W / 2, H / 2 + 30, COLORS.ink, 16);
   }
 

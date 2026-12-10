@@ -76,7 +76,7 @@ header button { padding: 6px 0; }
 
 .battle-host { position: relative; width: 100%; height: 100%; }
 .battle-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: ew-resize; }
-.pause-btn { position: absolute; top: 4px; right: 6px; padding: 4px 10px; background: rgba(255,255,255,0.85); }
+.pause-btn { position: absolute; top: 4px; right: 6px; padding: 4px 10px; background: rgba(255,255,255,0.85); z-index: 3; }
 .badge { position: absolute; top: 52px; right: 8px; background: rgba(31,35,40,0.8); color: #fff; padding: 4px 8px; border-radius: 8px; font-size: 13px; z-index: 1; pointer-events: none; }
 
 .result { margin: auto 0; text-align: center; display: flex; flex-direction: column; gap: 12px; }
@@ -89,3 +89,8 @@ header button { padding: 6px 0; }
 table.rank { width: 100%; border-collapse: collapse; margin-top: 8px; }
 table.rank th, table.rank td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; }
 .mono { font-family: ui-monospace, monospace; }
+
+.pause-menu { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 10px; padding: 0 56px; background: rgba(20,22,26,0.55); z-index: 2; }
+.pause-menu[hidden] { display: none; }
+.pause-menu h2 { margin: 0 0 8px; text-align: center; color: #fff; font-size: 32px; }
+.pause-menu p { margin: 6px 0 0; text-align: center; color: #f1ede4; font-size: 13px; }
