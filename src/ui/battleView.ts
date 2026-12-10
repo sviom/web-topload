@@ -290,9 +290,9 @@ export function mountBattle(
       ctx.fillText(w.icon, e.x, e.y + 1);
       label(w.name, e.x, y0 - 12, COLORS.weapon, 14);
     } else if (e.type === 'enemy') {
-      const n = Math.max(1, Math.min(16, Math.round(Math.sqrt(e.hp) * 2)));
-      formation(e.x, e.y, n, COLORS.enemy, Math.min(e.w - 12, (Math.min(n, 8) - 1) * 12), 8);
-      if (e.hp >= 2) label(`${Math.ceil(e.hp)}`, e.x + e.w / 2 - 4, e.y, COLORS.enemy, 13);
+      // the column is drawn as an unbroken carpet of soldiers that thins out as it is shot
+      const n = Math.max(1, Math.round((16 * e.hp) / e.maxHp));
+      formation(e.x, e.y, n, COLORS.enemy, e.w - 12, 8);
     } else {
       ctx.fillStyle = COLORS.boss;
       roundRect(x0, y0, e.w, e.h, 14);
@@ -329,6 +329,13 @@ export function mountBattle(
     ctx.fillRect(262, 0, 4, LINE_Y);
 
     for (const e of state.entities) drawEntity(e);
+    // one count for the whole column, shown above its front
+    const column = state.entities.filter((e) => e.type === 'enemy' && e.hp > 0);
+    if (column.length) {
+      const front = column.reduce((a, b) => (b.y > a.y ? b : a));
+      const total = Math.ceil(column.reduce((sum, e) => sum + e.hp, 0));
+      label(`${total}`, front.x + front.w / 2 + 22, front.y, COLORS.enemy, 18);
+    }
 
     ctx.strokeStyle = 'rgba(31,35,40,0.85)';
     for (const a of state.arrows) {

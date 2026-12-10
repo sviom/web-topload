@@ -27,11 +27,11 @@ const STAGE_META: { name: string; region: string }[] = [
 
 /** Share of the squad's firepower the enemy column soaks up. Higher is harder. */
 export function pressure(stageIndex: number): number {
-  return 0.3 + (0.25 * stageIndex) / 11;
+  return 0.6 + (0.25 * stageIndex) / 11;
 }
 
 /** Seconds between soldiers in the middle column, and between bosses. */
-export const STREAM_INTERVAL = 0.35;
+export const STREAM_INTERVAL = 0.12;
 export const BOSS_INTERVAL = 20;
 const bossSeconds = (s: number) => 2 + 0.15 * s;
 const finalBossSeconds = (s: number) => 4 + 0.35 * s;
@@ -67,7 +67,7 @@ export function generateStage(index: number): Stage {
   let group = 0;
 
   // Middle lane: a steady column of soldiers, and a boss every BOSS_INTERVAL seconds.
-  for (let t = 1.5; t < length; t += STREAM_INTERVAL) {
+  for (let t = 0; t < length; t += STREAM_INTERVAL) {
     spawns.push({ type: 'enemy', at: t, x: mid, hp: f * STREAM_INTERVAL });
   }
   for (let t = BOSS_INTERVAL; t < length - 6; t += BOSS_INTERVAL) {
@@ -130,6 +130,11 @@ export function generateStage(index: number): Stage {
  * Turns each enemy's load (seconds of full fire) into hit points, using the firepower a careful
  * player actually has when it appears. The bot plays the stage a few times to measure that.
  */
+/** Column soldiers keep one decimal so a thin, fast stream stays beatable; the rest are whole numbers. */
+function hpFor(sp: Spawn, raw: number): number {
+  return sp.type === 'enemy' ? Math.max(0.1, Math.round(raw * 10) / 10) : Math.max(1, Math.round(raw));
+}
+
 function calibrate(layout: Stage, fallbackDps: () => number): Stage {
   const hasHp = (sp: Spawn) => sp.type === 'enemy' || sp.type === 'boss' || sp.type === 'barrier';
   const loads = layout.spawns.map((sp) => (hasHp(sp) ? (sp as { hp: number }).hp : 0));
@@ -138,7 +143,7 @@ function calibrate(layout: Stage, fallbackDps: () => number): Stage {
   const build = (): Stage => ({
     ...layout,
     spawns: layout.spawns.map((sp, i) =>
-      hasHp(sp) ? { ...sp, hp: Math.max(1, Math.round(loads[i] * (sp.type === 'barrier' && scale < 1e-3 ? 1 : scale) * dpsAt(sp.at))) } : sp,
+      hasHp(sp) ? { ...sp, hp: hpFor(sp, loads[i] * (sp.type === 'barrier' && scale < 1e-3 ? 1 : scale) * dpsAt(sp.at)) } : sp,
     ),
   });
   const play = (stage: Stage) => {
@@ -162,7 +167,7 @@ function calibrate(layout: Stage, fallbackDps: () => number): Stage {
   scale = 1;
   // make sure careful play can always win; soften the stage until the bot clears it
   let stage = build();
-  for (let tries = 0; tries < 8 && !play(stage).won; tries++) {
+  for (let tries = 0; tries < 16 && !play(stage).won; tries++) {
     scale *= 0.88;
     stage = build();
   }

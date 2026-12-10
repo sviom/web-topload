@@ -9,11 +9,14 @@ export const X_MIN = 40;
 export const X_MAX = FIELD_WIDTH - 40;
 export const LANE_X = { left: 80, mid: 202, right: 325 } as const;
 export const LANES = [LANE_X.left, LANE_X.mid, LANE_X.right];
-export const SCROLL_SPEED = 95; // px per second for gates, pickups and soldiers
+export const SCROLL_SPEED = 95; // px per second for gates and pickups
+export const ENEMY_SPEED = 135; // the enemy column pours in faster
 export const BOSS_SPEED = 38;
 export const LATERAL_SPEED = 650;
 export const FIRE_RATE = 5; // volleys per second
 export const ARROW_SPEED = 900;
+/** Arrows fall short after this distance, so the enemy column is seen pouring in before it is cut down. */
+export const ARROW_RANGE = 380;
 export const STEP = 1 / 60; // fixed simulation step, so recorded times are fair
 /** Seconds of the squad's full fire it takes to raise a gate's number by one. */
 export const GATE_FIRE_SECONDS = 0.3;
@@ -21,7 +24,7 @@ export const GATE_FIRE_SECONDS = 0.3;
 export const SIZES = {
   gate: { w: 110, h: 40 },
   weapon: { w: 56, h: 44 },
-  enemy: { w: 104, h: 26 },
+  enemy: { w: 104, h: 18 },
   boss: { w: 180, h: 72 },
   barrier: { w: 112, h: 30 },
 } as const;
@@ -211,8 +214,13 @@ function moveArrows(state: BattleState, dt: number) {
       const bottom = e.y + e.h / 2;
       if (bottom >= top && e.y - e.h / 2 <= a.y && (!target || e.y > target.y)) target = e;
     }
-    if (target) hit(state, target, a.damage);
-    else if (top > -60) kept.push({ ...a, y: top });
+    if (target && (target.type === 'enemy' || target.type === 'boss') && target.hp < a.damage) {
+      // an arrow that kills a soldier flies on with what is left of its damage
+      const left = a.damage - target.hp;
+      hit(state, target, target.hp);
+      if (top > LINE_Y - 24 - ARROW_RANGE) kept.push({ ...a, y: target.y - target.h / 2 - 1, damage: left });
+    } else if (target) hit(state, target, a.damage);
+    else if (top > LINE_Y - 24 - ARROW_RANGE) kept.push({ ...a, y: top });
     if (state.phase !== 'run') return;
   }
   state.arrows = kept;
@@ -277,7 +285,7 @@ export function step(state: BattleState): void {
   const kept: Entity[] = [];
   for (const e of state.entities) {
     if ((e.type === 'enemy' || e.type === 'boss' || e.type === 'barrier') && e.hp <= 0) continue;
-    e.y += (e.type === 'boss' ? BOSS_SPEED : SCROLL_SPEED) * dt;
+    e.y += (e.type === 'boss' ? BOSS_SPEED : e.type === 'enemy' ? ENEMY_SPEED : SCROLL_SPEED) * dt;
     if (e.y >= LINE_Y) {
       reachLine(state, e);
       if (state.phase !== 'run') return;
