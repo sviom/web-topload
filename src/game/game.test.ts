@@ -60,6 +60,18 @@ describe('battle', () => {
     expect(state.troops).toBe(20);
   });
 
+  it('touching a gate edge is not enough, the squad must be in its lane', () => {
+    const gate: Spawn = { type: 'gate', at: 0, x: LANE_X.left, op: { kind: 'mul', value: 2 } };
+    const edge = createBattle(stage([gate, boss]), challenge);
+    edge.targetX = LANE_X.left + 50; // still inside the gate's rectangle, at the lane's edge
+    for (let i = 0; i < 60 * 8; i++) step(edge);
+    expect(edge.troops).toBe(10);
+    const centre = createBattle(stage([gate, boss]), challenge);
+    centre.targetX = LANE_X.left + 20;
+    for (let i = 0; i < 60 * 8; i++) step(centre);
+    expect(centre.troops).toBe(20);
+  });
+
   it('shooting a gate raises its number before you take it', () => {
     const state = createBattle(stage([{ type: 'gate', at: 0, x: LANE_X.left, op: { kind: 'add', value: 1 } }, boss]), challenge);
     state.targetX = LANE_X.left;

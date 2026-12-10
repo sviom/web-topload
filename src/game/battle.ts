@@ -136,7 +136,11 @@ function spawnEntity(state: BattleState, s: Spawn): Entity {
   }
 }
 
-const overlaps = (x: number, e: Entity) => Math.abs(x - e.x) <= e.w / 2;
+/** How close to a side item's centre the squad must stand to pick it up. */
+export const PICKUP_REACH = 36;
+
+/** Pickups only count when the squad stands squarely in that item's lane, not merely touching its edge. */
+export const inPickupReach = (x: number, e: { x: number }) => Math.abs(x - e.x) <= PICKUP_REACH;
 
 export function isLocked(state: BattleState, e: Entity): boolean {
   return e.lock !== undefined && !state.opened.includes(e.lock);
@@ -231,14 +235,14 @@ function reachLine(state: BattleState, e: Entity) {
     case 'barrier':
       break;
     case 'gate':
-      if (overlaps(state.x, e) && !isLocked(state, e)) {
+      if (inPickupReach(state.x, e) && !isLocked(state, e)) {
         const before = Math.floor(state.troops);
         state.troops = applyGate(state.troops, e.op!);
         state.events.push({ kind: 'gate', x: e.x, before, after: state.troops });
       }
       break;
     case 'weapon':
-      if (overlaps(state.x, e) && !isLocked(state, e)) {
+      if (inPickupReach(state.x, e) && !isLocked(state, e)) {
         state.weapon = e.weapon!;
         state.events.push({ kind: 'weapon', weapon: e.weapon! });
       }

@@ -1,6 +1,9 @@
 import {
     FIELD_WIDTH,
   GATE_FIRE_SECONDS,
+  LANES,
+  PICKUP_REACH,
+  inPickupReach,
   LINE_Y,
   STEP,
   X_MAX,
@@ -22,7 +25,6 @@ import type { Stage } from '../game/types';
 const W = FIELD_WIDTH;
 const H = 720;
 const COUNTDOWN = 3;
-const KEY_STEP = 80;
 
 const COLORS = {
   water: '#3f7fd0',
@@ -95,7 +97,14 @@ export function mountBattle(
 
   const finalAt = stage.spawns[stage.spawns.length - 1].at;
   const floaters: Floater[] = [];
-  const keys = { left: false, right: false };
+  /** Arrow keys jump between lane centres, so a key press always lands squarely in a lane. */
+  const stepLane = (dir: -1 | 1) => {
+    let cur = 0;
+    LANES.forEach((x, i) => {
+      if (Math.abs(x - state.targetX) < Math.abs(LANES[cur] - state.targetX)) cur = i;
+    });
+    state.targetX = LANES[Math.max(0, Math.min(LANES.length - 1, cur + dir))];
+  };
   let seenEvents = 0;
   let countdown = COUNTDOWN;
   let paused = false;
@@ -131,8 +140,9 @@ export function mountBattle(
   });
   const onKey = (e: KeyboardEvent, down: boolean) => {
     const k = e.key.toLowerCase();
-    if (k === 'arrowleft' || k === 'a') keys.left = down;
-    else if (k === 'arrowright' || k === 'd') keys.right = down;
+    if (k === 'arrowleft' || k === 'a' || k === 'arrowright' || k === 'd') {
+      if (down && !e.repeat && !paused) stepLane(k === 'arrowleft' || k === 'a' ? -1 : 1);
+    }
     else if (down && (k === 'escape' || k === ' ' || k === 'p')) setPaused(!paused);
     else return;
     e.preventDefault();
@@ -185,7 +195,6 @@ export function mountBattle(
       }
       return;
     }
-    if (keys.left !== keys.right) state.targetX = Math.min(X_MAX, Math.max(X_MIN, state.x + (keys.left ? -KEY_STEP : KEY_STEP)));
     acc += dt;
     while (acc >= STEP && !ended) {
       step(state);
@@ -327,6 +336,13 @@ export function mountBattle(
     ctx.fillStyle = 'rgba(120,104,80,0.45)';
     ctx.fillRect(139, 0, 4, LINE_Y);
     ctx.fillRect(262, 0, 4, LINE_Y);
+    // pickup pads: the squad must stand on one to collect a side lane's gate or weapon
+    for (const x of [LANES[0], LANES[2]]) {
+      const on = inPickupReach(state.x, { x });
+      ctx.fillStyle = on ? 'rgba(255,214,90,0.55)' : 'rgba(255,255,255,0.22)';
+      roundRect(x - PICKUP_REACH, LINE_Y - 34, PICKUP_REACH * 2, 30, 6);
+      ctx.fill();
+    }
 
     for (const e of state.entities) drawEntity(e);
     // one count for the whole column, shown above its front
