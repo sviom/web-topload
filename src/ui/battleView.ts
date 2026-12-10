@@ -14,17 +14,28 @@ import {
   step,
   type BattleOptions,
   type BattleState,
+  type Arrow,
   type Entity,
   isLocked,
   squadColumns,
   squadWidth,
 } from '../game/battle';
 import { WEAPONS, gateLabel, isGoodGate } from '../game/gates';
-import type { Stage } from '../game/types';
+import type { Stage, WeaponId } from '../game/types';
 
 const W = FIELD_WIDTH;
 const H = 720;
 const COUNTDOWN = 3;
+/** How long the weapon swap banner stays up. */
+const SWAP_SECONDS = 1.8;
+
+/** Whether a Korean word ends in a final consonant, to pick 으로 or 로. */
+function hasBatchim(word: string): boolean {
+  const code = word.charCodeAt(word.length - 1) - 0xac00;
+  if (code < 0 || code > 11171) return false;
+  const final = code % 28;
+  return final !== 0 && final !== 8; // ㄹ takes 로
+}
 
 const COLORS = {
   water: '#3f7fd0',
@@ -113,6 +124,8 @@ export function mountBattle(
   let last = performance.now();
   let acc = 0;
   let shake = 0;
+  /** Big banner shown for a moment after a weapon swap. */
+  let swap: { from: WeaponId; to: WeaponId; life: number } | undefined;
   let raf = 0;
   let destroyed = false;
 
@@ -163,6 +176,7 @@ export function mountBattle(
   window.addEventListener('keyup', keyup);
   document.addEventListener('visibilitychange', onVisibility);
 
+  let shownWeapon: WeaponId = state.weapon;
   const addFloater = (text: string, x: number, y: number, color: string) => floaters.push({ text, x, y, life: 1.1, color });
 
   function consumeEvents() {
@@ -172,7 +186,8 @@ export function mountBattle(
         const diff = ev.after - ev.before;
         addFloater(diff >= 0 ? `+${diff}` : `${diff}`, state.x, LINE_Y - 70, diff >= 0 ? COLORS.good : COLORS.bad);
       } else if (ev.kind === 'weapon') {
-        addFloater(`${WEAPONS[ev.weapon].icon} ${WEAPONS[ev.weapon].name}!`, state.x, LINE_Y - 70, COLORS.weapon);
+        swap = { from: swap && swap.life > 0 ? swap.to : shownWeapon, to: ev.weapon, life: SWAP_SECONDS };
+        shownWeapon = ev.weapon;
       } else if (ev.kind === 'breach') {
         addFloater(`-${ev.lost}`, ev.x, LINE_Y - 30, COLORS.bad);
         shake = 10;
@@ -203,6 +218,7 @@ export function mountBattle(
     }
     consumeEvents();
     shake *= 0.88;
+    if (swap) swap.life -= dt;
     for (const f of floaters) {
       f.y -= 50 * dt;
       f.life -= dt;
@@ -292,12 +308,18 @@ export function mountBattle(
       ctx.fillText(`${Math.ceil(e.hp)}`, e.x, e.y + 1);
     } else if (e.type === 'weapon') {
       const w = WEAPONS[e.weapon!];
-      ctx.fillStyle = COLORS.weapon;
+      const locked = isLocked(state, e);
+      ctx.globalAlpha = locked ? 0.5 : 1;
+      ctx.fillStyle = w.color;
       roundRect(x0, y0, e.w, e.h, 8);
       ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
       ctx.font = '24px system-ui, sans-serif';
       ctx.fillText(w.icon, e.x, e.y + 1);
-      label(w.name, e.x, y0 - 12, COLORS.weapon, 14);
+      label(w.name, e.x, y0 - 12, w.color, 14);
     } else if (e.type === 'enemy') {
       // the column is drawn as an unbroken carpet of soldiers that thins out as it is shot
       const n = Math.max(1, Math.round((16 * e.hp) / e.maxHp));
@@ -317,6 +339,65 @@ export function mountBattle(
       ctx.fillRect(x0 + 60, e.y + 14, (e.w - 72) * (e.hp / e.maxHp), 6);
       label(e.final ? '적장' : '보스', e.x, y0 - 12, COLORS.boss, 15);
     }
+  }
+
+  function drawArrow(a: Arrow) {
+    const color = WEAPONS[a.weapon].color;
+    if (a.weapon === 'fire') {
+      ctx.fillStyle = 'rgba(255,190,60,0.45)';
+      ctx.beginPath();
+      ctx.arc(a.x, a.y + 6, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y + 6, 7, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    const bolt = a.weapon === 'crossbow';
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = bolt ? 4 : 2.5;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y + 4);
+    ctx.lineTo(a.x, a.y + (bolt ? 18 : 14));
+    ctx.stroke();
+    // arrow head
+    const head = bolt ? 5 : 3.5;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y - 2);
+    ctx.lineTo(a.x - head, a.y + 5);
+    ctx.lineTo(a.x + head, a.y + 5);
+    ctx.fill();
+  }
+
+  /** A banner across the field saying which weapon was swapped for which. */
+  function drawSwap(sw: { from: WeaponId; to: WeaponId; life: number }) {
+    const to = WEAPONS[sw.to];
+    const from = WEAPONS[sw.from];
+    const t = SWAP_SECONDS - sw.life;
+    const alpha = Math.min(1, t * 6, sw.life * 2.5);
+    // a flash of the new weapon's colour around the edges
+    ctx.globalAlpha = Math.max(0, 0.35 - t * 0.5);
+    ctx.fillStyle = to.color;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = alpha;
+    const y = 250;
+    ctx.fillStyle = to.color;
+    ctx.fillRect(0, y - 46, W, 92);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillRect(0, y - 46, W, 3);
+    ctx.fillRect(0, y + 43, W, 3);
+    ctx.fillStyle = COLORS.text;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.fillText(`${from.icon} ${from.name}  →  ${to.icon} ${to.name}`, W / 2, y - 24);
+    ctx.font = `bold ${Math.round(28 * Math.min(1.15, 0.8 + t * 2))}px system-ui, sans-serif`;
+    ctx.fillText(`${to.icon} ${to.name}(으)로 교체!`.replace('(으)로', hasBatchim(to.name) ? '으로' : '로'), W / 2, y + 4);
+    ctx.font = '14px system-ui, sans-serif';
+    ctx.fillText(to.desc, W / 2, y + 30);
+    ctx.globalAlpha = 1;
   }
 
   function draw() {
@@ -353,14 +434,7 @@ export function mountBattle(
       label(`${total}`, front.x + front.w / 2 + 22, front.y, COLORS.enemy, 18);
     }
 
-    ctx.strokeStyle = 'rgba(31,35,40,0.85)';
-    for (const a of state.arrows) {
-      ctx.lineWidth = a.w > 20 ? 6 : 2.5;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(a.x, a.y + 14);
-      ctx.stroke();
-    }
+    for (const a of state.arrows) drawArrow(a);
 
     // defence line
     ctx.fillStyle = '#d9c49b';
@@ -375,6 +449,20 @@ export function mountBattle(
     // the squad grows upward from the wall
     formation(state.x, LINE_Y + 20 - ((rows - 1) * 9) / 2, n, COLORS.army, Math.max(squadWidth(state.troops), (Math.min(n, perRow) - 1) * 9), perRow);
     label(`${Math.floor(state.troops)}`, state.x, LINE_Y + 4 - rows * 9, COLORS.army, 24);
+    // the squad carries a badge of its weapon, in that weapon's colour
+    const badgeY = LINE_Y + 4 - rows * 9;
+    const badgeX = state.x - 22 - String(Math.floor(state.troops)).length * 7;
+    ctx.fillStyle = WEAPONS[state.weapon].color;
+    ctx.beginPath();
+    ctx.arc(badgeX, badgeY, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.font = '14px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(WEAPONS[state.weapon].icon, badgeX, badgeY + 1);
 
     for (const f of floaters) {
       ctx.globalAlpha = Math.max(0, Math.min(1, f.life));
@@ -399,13 +487,22 @@ export function mountBattle(
     ctx.fillStyle = COLORS.weapon;
     ctx.fillRect(0, 44, W * Math.min(1, state.time / finalAt), 4);
     const w = WEAPONS[state.weapon];
-    ctx.fillStyle = 'rgba(31,35,40,0.75)';
-    roundRect(8, H - 40, 130, 30, 8);
+    const pulse = swap && swap.life > 0 ? 1 + 0.12 * Math.abs(Math.sin(swap.life * 9)) : 1;
+    ctx.save();
+    ctx.translate(8 + 65, H - 25);
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = w.color;
+    roundRect(-65, -15, 130, 30, 8);
     ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
     ctx.fillStyle = COLORS.text;
     ctx.font = 'bold 14px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(`${w.icon} ${w.name}`, 18, H - 25);
+    ctx.textAlign = 'center';
+    ctx.fillText(`${w.icon} ${w.name}`, 0, 1);
+    ctx.restore();
+    if (swap && swap.life > 0) drawSwap(swap);
 
     if (paused) overlay('', '');
     else if (countdown > 0) overlay(`${Math.ceil(countdown)}`, '가운데 적을 막으며, 양옆 보상을 챙기세요');

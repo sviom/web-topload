@@ -58,6 +58,8 @@ export interface Arrow {
   y: number;
   w: number;
   damage: number;
+  /** The weapon that fired it, so arrows already in the air keep their look after a swap. */
+  weapon: WeaponId;
 }
 
 export type BattleEvent =
@@ -178,7 +180,7 @@ function fire(state: BattleState) {
     const cx = state.x + (cols > 1 ? (c / (cols - 1) - 0.5) * width : 0);
     for (let k = 0; k < w.shots; k++) {
       const x = cx + (k - (w.shots - 1) / 2) * w.spread;
-      state.arrows.push({ x, y: LINE_Y - 24, w: w.width, damage: total / count });
+      state.arrows.push({ x, y: LINE_Y - 24, w: w.width, damage: total / count, weapon: state.weapon });
     }
   }
 }
