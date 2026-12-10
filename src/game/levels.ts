@@ -30,6 +30,9 @@ export function pressure(stageIndex: number): number {
   return 0.6 + (0.25 * stageIndex) / 11;
 }
 
+/** Share of the strongest enemy the bot can still beat that each stage uses. Closer to 1 is harder. */
+export const HARDNESS = 0.9;
+
 /** Seconds between soldiers in the middle column, and between bosses. */
 export const STREAM_INTERVAL = 0.12;
 export const BOSS_INTERVAL = 20;
@@ -122,9 +125,22 @@ export function generateStage(index: number): Stage {
     baseGold: 30 + s * 20,
     incomePerHour: 5 * (index + 1),
   };
-  // Until calibrated, hp holds a load in seconds of full fire.
-  return calibrate(layout, () => dps());
+  // Until calibrated, hp holds a load in seconds of full fire. Calibrating takes a few hundred
+  // milliseconds of bot play, so it only happens the first time a stage's spawns are needed.
+  const lastAt = spawns[spawns.length - 1].at;
+  let calibrated: Spawn[] | undefined;
+  return {
+    ...layout,
+    get spawns() {
+      calibrated ??= calibrate(layout, () => dps()).spawns;
+      return calibrated;
+    },
+    [LAST_AT]: lastAt,
+  } as Stage;
 }
+
+/** When the final boss of a stage appears, known without calibrating it. */
+const LAST_AT = Symbol('lastAt');
 
 /**
  * Turns each enemy's load (seconds of full fire) into hit points, using the firepower a careful
@@ -135,16 +151,21 @@ function hpFor(sp: Spawn, raw: number): number {
   return sp.type === 'enemy' ? Math.max(0.1, Math.round(raw * 10) / 10) : Math.max(1, Math.round(raw));
 }
 
+/** The stage is split into this many stretches of time, and each one is made as hard as the bot can survive. */
+const WINDOWS = 6;
+
 function calibrate(layout: Stage, fallbackDps: () => number): Stage {
   const hasHp = (sp: Spawn) => sp.type === 'enemy' || sp.type === 'boss' || sp.type === 'barrier';
   const loads = layout.spawns.map((sp) => (hasHp(sp) ? (sp as { hp: number }).hp : 0));
+  const end = layout.spawns[layout.spawns.length - 1].at;
+  const windowOf = (sp: Spawn) => (sp.type === 'boss' && sp.final ? WINDOWS - 1 : Math.min(WINDOWS - 1, Math.floor((sp.at / end) * WINDOWS)));
   let dpsAt = (_t: number) => fallbackDps();
   let scale = 1;
+  const mult = new Array<number>(WINDOWS).fill(1);
+  const factor = (sp: Spawn) => (sp.type === 'barrier' ? Math.min(1, scale) : scale * mult[windowOf(sp)]);
   const build = (): Stage => ({
     ...layout,
-    spawns: layout.spawns.map((sp, i) =>
-      hasHp(sp) ? { ...sp, hp: hpFor(sp, loads[i] * (sp.type === 'barrier' && scale < 1e-3 ? 1 : scale) * dpsAt(sp.at)) } : sp,
-    ),
+    spawns: layout.spawns.map((sp, i) => (hasHp(sp) ? { ...sp, hp: hpFor(sp, loads[i] * factor(sp) * dpsAt(sp.at)) } : sp)),
   });
   const play = (stage: Stage) => {
     const samples: number[] = [];
@@ -164,11 +185,25 @@ function calibrate(layout: Stage, fallbackDps: () => number): Stage {
   const lastSample = samples[samples.length - 1] ?? fallbackDps();
   // firepower when the enemy reaches mid-field, where most of the shooting happens
   dpsAt = (t) => Math.max(3, samples[Math.floor(((t + TRAVEL_TIME * 0.5) * 60) / 15)] ?? lastSample);
+
+  // The opening, with only a handful of soldiers, sets the base: soften it until the bot clears the stage.
   scale = 1;
-  // make sure careful play can always win; soften the stage until the bot clears it
+  while (scale > 0.05 && !play(build()).won) scale *= 0.88;
+  // A careful player snowballs, so each later stretch is pushed up on its own as far as the bot survives.
+  for (let k = 0; k < WINDOWS; k++) {
+    while (mult[k] < 64) {
+      mult[k] *= 1.25;
+      if (!play(build()).won) {
+        mult[k] /= 1.25;
+        break;
+      }
+    }
+  }
+  // leave a little room for a human's mistakes
+  for (let k = 0; k < WINDOWS; k++) mult[k] = Math.max(1, mult[k] * HARDNESS);
   let stage = build();
-  for (let tries = 0; tries < 16 && !play(stage).won; tries++) {
-    scale *= 0.88;
+  while (!play(stage).won && scale > 0.05) {
+    scale *= 0.92;
     stage = build();
   }
   return stage;
@@ -178,6 +213,6 @@ export const STAGES: Stage[] = STAGE_META.map((_, i) => generateStage(i));
 
 /** Rough length of a stage in seconds, for display. */
 export function stageSeconds(stage: Stage): number {
-  const last = stage.spawns[stage.spawns.length - 1];
-  return Math.round(last.at + TRAVEL_TIME * 0.6);
+  const lastAt = (stage as Stage & { [LAST_AT]?: number })[LAST_AT] ?? stage.spawns[stage.spawns.length - 1].at;
+  return Math.round(lastAt + TRAVEL_TIME * 0.6);
 }

@@ -24,7 +24,7 @@ npm run build    # dist/ 에 배포용 파일 생성
 | --- | --- |
 | `src/game/battle.ts` | 방어선 슈팅 전투 시뮬레이션 (고정 1/60초 단계라 기록 시간이 공정해요) |
 | `src/game/gates.ts` | 관문 효과와 무기 4종 |
-| `src/game/levels.ts` | 성 12곳 스테이지 생성. 적 숫자는 봇이 실제로 내는 화력에 맞춰 정해요. 난이도는 `pressure`와 보스 수치로 조정해요 |
+| `src/game/levels.ts` | 성 12곳 스테이지 생성. 봇이 스테이지를 6구간으로 나눠, 구간마다 겨우 이길 수 있을 만큼 적을 세게 만들어요. 여유는 `HARDNESS`(1에 가까울수록 어려움)로 조정해요 |
 | `src/game/economy.ts` | 건물, 영웅, 보상, 오프라인 수입 |
 | `src/game/ranking.ts` | 기록 도전 랭킹 (스테이지별 상위 10개) |
 | `src/game/save.ts` | localStorage 저장, 버전 번호 포함 |
