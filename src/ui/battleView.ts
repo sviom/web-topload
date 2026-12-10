@@ -268,9 +268,9 @@ export function mountBattle(
       ctx.fillText(w.icon, e.x, e.y + 1);
       label(w.name, e.x, y0 - 12, COLORS.weapon, 14);
     } else if (e.type === 'enemy') {
-      const n = Math.max(1, Math.min(40, Math.ceil((40 * e.hp) / e.maxHp)));
-      formation(e.x, e.y, n, COLORS.enemy, e.w - 12, 8);
-      label(`${Math.ceil(e.hp)}`, e.x, y0 - 10, COLORS.enemy, 18);
+      const n = Math.max(1, Math.min(16, Math.round(Math.sqrt(e.hp) * 2)));
+      formation(e.x, e.y, n, COLORS.enemy, Math.min(e.w - 12, (Math.min(n, 8) - 1) * 12), 8);
+      if (e.hp >= 2) label(`${Math.ceil(e.hp)}`, e.x + e.w / 2 - 4, e.y, COLORS.enemy, 13);
     } else {
       ctx.fillStyle = COLORS.boss;
       roundRect(x0, y0, e.w, e.h, 14);
@@ -363,7 +363,7 @@ export function mountBattle(
     ctx.fillText(`${w.icon} ${w.name}`, 18, H - 25);
 
     if (paused) overlay('일시정지', '클릭하거나 Esc를 누르면 계속해요');
-    else if (countdown > 0) overlay(`${Math.ceil(countdown)}`, '좌우로 움직여 쏘고, 관문을 받으세요');
+    else if (countdown > 0) overlay(`${Math.ceil(countdown)}`, '가운데 적을 막으며, 양옆 보상을 챙기세요');
     else if (ended) overlay(state.phase === 'won' ? '승리!' : '패배', '');
   }
 

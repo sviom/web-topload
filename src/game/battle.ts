@@ -21,7 +21,7 @@ export const GATE_FIRE_SECONDS = 0.3;
 export const SIZES = {
   gate: { w: 110, h: 40 },
   weapon: { w: 56, h: 44 },
-  enemy: { w: 100, h: 44 },
+  enemy: { w: 104, h: 26 },
   boss: { w: 180, h: 72 },
   barrier: { w: 112, h: 30 },
 } as const;
@@ -125,7 +125,7 @@ function spawnEntity(state: BattleState, s: Spawn): Entity {
     case 'barrier':
       return { ...base, hp: s.hp, maxHp: s.hp, group: s.group };
     case 'weapon':
-      return { ...base, weapon: s.weapon };
+      return { ...base, weapon: s.weapon, lock: s.lock };
     case 'enemy':
       return { ...base, hp: s.hp, maxHp: s.hp };
     case 'boss':
@@ -230,7 +230,7 @@ function reachLine(state: BattleState, e: Entity) {
       }
       break;
     case 'weapon':
-      if (overlaps(state.x, e)) {
+      if (overlaps(state.x, e) && !isLocked(state, e)) {
         state.weapon = e.weapon!;
         state.events.push({ kind: 'weapon', weapon: e.weapon! });
       }

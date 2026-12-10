@@ -107,6 +107,25 @@ describe('stages', () => {
     });
   });
 
+  it('the middle lane only holds enemies, the side lanes only hold help', () => {
+    for (const stage of STAGES) {
+      for (const sp of stage.spawns) {
+        if (sp.type === 'enemy' || sp.type === 'boss') expect(sp.x).toBe(LANE_X.mid);
+        else expect(sp.x).not.toBe(LANE_X.mid);
+        if (sp.type === 'gate') expect(sp.op.kind).not.toBe('sub');
+      }
+    }
+  });
+
+  it('enemies keep coming and a boss arrives every 20 seconds', () => {
+    const stage = STAGES[5];
+    const times = stage.spawns.filter((s) => s.type === 'enemy').map((s) => s.at);
+    const gaps = times.slice(1).map((t, i) => t - times[i]);
+    expect(Math.max(...gaps)).toBeLessThan(0.5);
+    const bosses = stage.spawns.filter((s) => s.type === 'boss' && !s.final).map((s) => s.at);
+    expect(bosses).toEqual([20, 40]);
+  });
+
   it('every stage can be cleared in challenge mode by careful play', () => {
     for (const stage of STAGES) {
       const result = autoplay(stage, challenge);

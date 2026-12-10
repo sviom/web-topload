@@ -8,7 +8,6 @@ import type { GateOp, Spawn, Stage, WeaponId } from './types';
  * Stages are generated from a fixed seed, so every player gets the same layout.
  * To tune difficulty, change the knobs below and run `npm test`: a bot must still clear every stage.
  */
-export const ROW_INTERVAL = 2.6; // seconds between rows
 export const CHALLENGE_START_TROOPS = 10;
 
 const STAGE_META: { name: string; region: string }[] = [
@@ -26,107 +25,92 @@ const STAGE_META: { name: string; region: string }[] = [
   { name: '회색 군단 본성', region: '회색 요새' },
 ];
 
-/** Share of the squad's firepower that each enemy row soaks up. Higher is harder. */
+/** Share of the squad's firepower the enemy column soaks up. Higher is harder. */
 export function pressure(stageIndex: number): number {
   return 0.3 + (0.25 * stageIndex) / 11;
 }
 
-/** Seconds of full fire the bosses take to bring down. */
-const midBossSeconds = (s: number) => 2 + 0.15 * s;
+/** Seconds between soldiers in the middle column, and between bosses. */
+export const STREAM_INTERVAL = 0.35;
+export const BOSS_INTERVAL = 20;
+const bossSeconds = (s: number) => 2 + 0.15 * s;
 const finalBossSeconds = (s: number) => 4 + 0.35 * s;
 
-function goodOp(rng: () => number, s: number): GateOp {
-  if (s >= 1 && rng() < 0.22) return { kind: 'mul', value: 2 };
+/** Gates on the side lanes only ever help. */
+function bonusOp(rng: () => number, s: number): GateOp {
+  if (s >= 1 && rng() < 0.18) return { kind: 'mul', value: 2 };
   return { kind: 'add', value: randInt(rng, 2, 5 + s) };
 }
 
-function badOp(rng: () => number, s: number): GateOp {
-  return { kind: 'sub', value: randInt(rng, 2, 4 + s) };
-}
-
-/** The weapon pickups a stage offers, by row. */
-function weaponRows(s: number, rows: number): Map<number, WeaponId> {
-  const m = new Map<number, WeaponId>();
-  if (s >= 1) m.set(3, 'crossbow');
-  if (s >= 4) m.set(Math.floor(rows * 0.45) + 1, 'volley');
-  if (s >= 8) m.set(Math.floor(rows * 0.75), 'fire');
-  return m;
+/** Weapons offered behind a barrier, and when. */
+function weaponTimes(s: number, length: number): [number, WeaponId][] {
+  const list: [number, WeaponId][] = [];
+  if (s >= 1) list.push([length * 0.15, 'crossbow']);
+  if (s >= 4) list.push([length * 0.45, 'volley']);
+  if (s >= 8) list.push([length * 0.7, 'fire']);
+  return list;
 }
 
 export function generateStage(index: number): Stage {
   const s = index;
   const rng = createRng(7919 * (index + 1));
-  const rows = 14 + Math.round(s * 1.2);
-  const midBoss = s >= 2 ? Math.floor(rows / 2) : -1;
-  const weapons = weaponRows(s, rows);
+  const length = 36 + s * 3; // seconds of enemy column before the final boss
   const f = pressure(s);
   const spawns: Spawn[] = [];
+  const [left, mid, right] = LANES;
+  const side = () => (rng() < 0.5 ? left : right);
 
   // A first guess of a careful player's army; calibrate() replaces it with measured firepower.
   let troops = CHALLENGE_START_TROOPS;
   let weapon: WeaponId = 'bow';
   const dps = () => troops * WEAPONS[weapon].dps;
-
   let group = 0;
-  const lanes = () => {
-    const order = [...LANES];
-    for (let k = order.length - 1; k > 0; k--) {
-      const j = Math.floor(rng() * (k + 1));
-      [order[k], order[j]] = [order[j], order[k]];
+
+  // Middle lane: a steady column of soldiers, and a boss every BOSS_INTERVAL seconds.
+  for (let t = 1.5; t < length; t += STREAM_INTERVAL) {
+    spawns.push({ type: 'enemy', at: t, x: mid, hp: f * STREAM_INTERVAL });
+  }
+  for (let t = BOSS_INTERVAL; t < length - 6; t += BOSS_INTERVAL) {
+    spawns.push({ type: 'boss', at: t, x: mid, hp: bossSeconds(s), final: false });
+  }
+
+  // Side lanes: only things that help, some of them locked behind a barrier.
+  const weaponsAt = weaponTimes(s, length);
+  for (let t = 0.6; t < length - 2; t += 2.6) {
+    const x = side();
+    const due = weaponsAt.find(([when]) => when <= t);
+    if (due) {
+      weaponsAt.splice(weaponsAt.indexOf(due), 1);
+      const id = ++group;
+      spawns.push({ type: 'barrier', at: t, x, hp: 0.9, group: id });
+      spawns.push({ type: 'weapon', at: t + 0.5, x, weapon: due[1], lock: id });
+      weapon = due[1];
+      continue;
     }
-    return order;
-  };
-
-  for (let i = 0; i < rows; i++) {
-    const at = 0.6 + i * ROW_INTERVAL;
-    const [laneA, laneB, laneC] = lanes();
-
-    if (i === 0) {
-      const good: GateOp = { kind: 'add', value: randInt(rng, 3, 5) };
-      spawns.push({ type: 'gate', at, x: laneA, op: good });
-      spawns.push({ type: 'gate', at, x: laneB, op: { kind: 'sub', value: 2 } });
-      troops = applyGate(troops, good);
-    } else if (weapons.has(i)) {
-      const w = weapons.get(i)!;
-      spawns.push({ type: 'weapon', at, x: laneA, weapon: w });
-      spawns.push({ type: 'gate', at, x: laneB, op: { kind: 'add', value: randInt(rng, 2, 4) } });
-      weapon = w;
-    } else if (i === midBoss) {
-      spawns.push({ type: 'boss', at, x: LANES[1], hp: midBossSeconds(s), final: false });
+    const r = rng();
+    if (r < 0.4) {
+      const op = bonusOp(rng, s);
+      spawns.push({ type: 'gate', at: t, x, op });
+      troops = applyGate(troops, op);
+    } else if (r < 0.7) {
+      const links = randInt(rng, 5, 9);
+      for (let k = 0; k < links; k++) spawns.push({ type: 'gate', at: t + k * 0.24, x, op: { kind: 'add', value: 1 }, small: true });
+      troops += links;
     } else {
-      const r = rng();
-      if (r < 0.25) {
-        // two gates to choose from
-        const a = goodOp(rng, s);
-        const b = rng() < 0.7 ? badOp(rng, s) : goodOp(rng, s);
-        spawns.push({ type: 'gate', at, x: laneA, op: a });
-        spawns.push({ type: 'gate', at, x: laneB, op: b });
-        if (s >= 3 && rng() < 0.5) spawns.push({ type: 'enemy', at, x: laneC, hp: f * ROW_INTERVAL * 0.4 });
-        troops = Math.max(applyGate(troops, a), applyGate(troops, b));
-      } else if (r < 0.45) {
-        // a long chain of +1 gates in one lane while soldiers march down another
-        const links = randInt(rng, 6, 10);
-        for (let k = 0; k < links; k++) spawns.push({ type: 'gate', at: at + k * 0.24, x: laneA, op: { kind: 'add', value: 1 }, small: true });
-        spawns.push({ type: 'enemy', at: at + 0.3, x: laneB, hp: f * ROW_INTERVAL * 0.7 });
-        troops += links;
-      } else if (r < 0.62) {
-        // a big golden gate behind a barrier: break the door open in time to collect it
-        const bonus = Math.max(10, Math.round(troops * (0.3 + rng() * 0.2)));
-        const id = ++group;
-        spawns.push({ type: 'barrier', at, x: laneA, hp: 0.7, group: id });
-        spawns.push({ type: 'gate', at: at + 0.5, x: laneA, op: { kind: 'add', value: bonus }, lock: id });
-        spawns.push({ type: 'enemy', at: at + 0.2, x: laneB, hp: f * ROW_INTERVAL * 0.5 });
-        troops += bonus;
-      } else {
-        const count = randInt(rng, 1, Math.min(3, 1 + Math.floor(s / 3)));
-        const xs = [laneA, laneB, laneC];
-        for (let k = 0; k < count; k++) spawns.push({ type: 'enemy', at: at + k * 0.35, x: xs[k], hp: (f * ROW_INTERVAL) / count });
-      }
+      const bonus = Math.max(10, Math.round(troops * (0.3 + rng() * 0.2)));
+      const id = ++group;
+      spawns.push({ type: 'barrier', at: t, x, hp: 0.7, group: id });
+      spawns.push({ type: 'gate', at: t + 0.5, x, op: { kind: 'add', value: bonus }, lock: id });
+      troops += bonus;
+    }
+    // now and then both sides offer something, so you have to pick one
+    if (rng() < 0.3) {
+      const op = bonusOp(rng, s);
+      spawns.push({ type: 'gate', at: t, x: x === left ? right : left, op });
     }
   }
 
-  const finalAt = 0.6 + rows * ROW_INTERVAL + 0.5;
-  spawns.push({ type: 'boss', at: finalAt, x: LANES[1], hp: finalBossSeconds(s), final: true });
+  spawns.push({ type: 'boss', at: length + 1, x: mid, hp: finalBossSeconds(s), final: true });
   spawns.sort((a, b) => a.at - b.at);
 
   const meta = STAGE_META[index];
@@ -138,7 +122,7 @@ export function generateStage(index: number): Stage {
     baseGold: 30 + s * 20,
     incomePerHour: 5 * (index + 1),
   };
-  // Until calibrated, an enemy's hp holds its load in seconds of fire; start from the greedy estimate.
+  // Until calibrated, hp holds a load in seconds of full fire.
   return calibrate(layout, () => dps());
 }
 
@@ -154,7 +138,7 @@ function calibrate(layout: Stage, fallbackDps: () => number): Stage {
   const build = (): Stage => ({
     ...layout,
     spawns: layout.spawns.map((sp, i) =>
-      hasHp(sp) ? { ...sp, hp: Math.max(3, Math.round(loads[i] * (sp.type === 'barrier' ? 1 : scale) * dpsAt(sp.at))) } : sp,
+      hasHp(sp) ? { ...sp, hp: Math.max(1, Math.round(loads[i] * (sp.type === 'barrier' && scale < 1e-3 ? 1 : scale) * dpsAt(sp.at))) } : sp,
     ),
   });
   const play = (stage: Stage) => {
@@ -169,12 +153,13 @@ function calibrate(layout: Stage, fallbackDps: () => number): Stage {
     return { won: state.phase === 'won', samples };
   };
 
-  for (let pass = 0; pass < 3; pass++) {
-    const { samples } = play(build());
-    const lastSample = samples[samples.length - 1] ?? fallbackDps();
-    // firepower when the enemy reaches mid-field, where most of the shooting happens
-    dpsAt = (t) => Math.max(3, samples[Math.floor(((t + TRAVEL_TIME * 0.5) * 60) / 15)] ?? lastSample);
-  }
+  // Measure the firepower a careful player builds up, with enemies too weak to get in the way.
+  scale = 1e-6;
+  const { samples } = play(build());
+  const lastSample = samples[samples.length - 1] ?? fallbackDps();
+  // firepower when the enemy reaches mid-field, where most of the shooting happens
+  dpsAt = (t) => Math.max(3, samples[Math.floor(((t + TRAVEL_TIME * 0.5) * 60) / 15)] ?? lastSample);
+  scale = 1;
   // make sure careful play can always win; soften the stage until the bot clears it
   let stage = build();
   for (let tries = 0; tries < 8 && !play(stage).won; tries++) {

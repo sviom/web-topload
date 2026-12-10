@@ -10,7 +10,7 @@ export type Spawn =
   /** small: one link of a +1 chain. lock: opens only once the barrier of that group is broken. */
   | { type: 'gate'; at: number; x: number; op: GateOp; small?: boolean; lock?: number }
   | { type: 'barrier'; at: number; x: number; hp: number; group: number }
-  | { type: 'weapon'; at: number; x: number; weapon: WeaponId }
+  | { type: 'weapon'; at: number; x: number; weapon: WeaponId; lock?: number }
   | { type: 'enemy'; at: number; x: number; hp: number }
   | { type: 'boss'; at: number; x: number; hp: number; final: boolean };
 
